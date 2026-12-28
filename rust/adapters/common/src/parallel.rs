@@ -197,7 +197,6 @@ fn run_chunks(
     });
 }
 
-#[inline(never)]
 fn merge_sorted_entries(chunks: Vec<Vec<LoadedEntry>>) -> Vec<LoadedEntry> {
     let mut iters: Vec<_> = chunks
         .into_iter()
@@ -246,7 +245,6 @@ fn sort_group(len: usize, group: Vec<Vec<LoadedEntry>>) -> Vec<LoadedEntry> {
 }
 
 /// Flattens per-file entry batches and stably sorts them by timestamp across up to eight workers.
-#[inline(never)]
 pub fn flatten_and_sort_entries(
     batches: Vec<Vec<LoadedEntry>>,
     single_thread: bool,

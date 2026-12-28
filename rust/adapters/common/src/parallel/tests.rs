@@ -337,3 +337,37 @@ fn flatten_and_sort_entries_is_stable_across_parallel_and_serial() {
     }
     assert!(super::flatten_and_sort_entries(Vec::new(), false).is_empty());
 }
+
+#[test]
+fn merge_sorted_entries_preserves_order_with_ties_and_a_short_middle_run() {
+    use ccusage_core::TimestampMs;
+
+    let item = |ms: i64, id: u64| {
+        let mut entry = crate::test_source::entry("s", "2026-01-01T00:00:00Z", id);
+        entry.timestamp = TimestampMs::from_millis(ms);
+        entry
+    };
+    let runs = vec![
+        vec![item(10, 1), item(20, 2), item(50, 3)],
+        vec![item(10, 4), item(20, 5)],
+        vec![item(10, 6), item(30, 7), item(50, 8)],
+    ];
+    let merged = super::merge_sorted_entries(runs);
+    let actual: Vec<_> = merged
+        .iter()
+        .map(|entry| (entry.timestamp.as_millis(), entry.usage.input_tokens))
+        .collect();
+    assert_eq!(
+        actual,
+        vec![
+            (10, 1),
+            (10, 4),
+            (10, 6),
+            (20, 2),
+            (20, 5),
+            (30, 7),
+            (50, 3),
+            (50, 8),
+        ]
+    );
+}
