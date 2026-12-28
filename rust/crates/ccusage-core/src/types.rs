@@ -285,7 +285,10 @@ pub struct LoadedEntry {
 
 impl LoadedEntry {
     pub fn sort_by_timestamp(entries: &mut [Self]) {
-        entries.sort_by_key(|entry| entry.timestamp);
+        if !entries.is_sorted_by_key(|entry| entry.timestamp) {
+            // NOTE(2026-12-28): A timestamp is cheap to read. Caching it keeps full entries out of the sort buffer.
+            entries.sort_by_cached_key(|entry| entry.timestamp);
+        }
     }
 }
 

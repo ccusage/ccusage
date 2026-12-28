@@ -345,7 +345,26 @@ fn panic_in_reader(split: Split<usize>) {
 }
 
 #[test]
-fn flatten_and_sort_entries_is_stable_across_parallel_and_serial() {
+fn a_single_nonempty_batch_reuses_its_buffer_and_sorts_stably() {
+    let batch = vec![
+        crate::test_source::entry("s", "2026-01-02T00:00:00Z", 1),
+        crate::test_source::entry("s", "2026-01-01T00:00:00Z", 2),
+        crate::test_source::entry("s", "2026-01-01T00:00:00Z", 3),
+    ];
+    let buffer = batch.as_ptr();
+    let sorted = super::flatten_and_sort_entries(vec![vec![], batch, vec![]]);
+    assert_eq!(sorted.as_ptr(), buffer);
+    assert_eq!(
+        sorted
+            .iter()
+            .map(|entry| entry.usage.input_tokens)
+            .collect::<Vec<_>>(),
+        [2, 3, 1]
+    );
+}
+
+#[test]
+fn sorting_unsorted_batches_matches_a_stable_sort_of_all_entries() {
     use ccusage_core::TimestampMs;
 
     let mut batches = Vec::new();
@@ -361,25 +380,28 @@ fn flatten_and_sort_entries_is_stable_across_parallel_and_serial() {
         batches.push(batch);
     }
     let mut expected: Vec<_> = batches.iter().flatten().cloned().collect();
-    ccusage_core::LoadedEntry::sort_by_timestamp(&mut expected);
+    expected.sort_by_key(|entry| entry.timestamp);
     let expected_ids: Vec<_> = expected
         .iter()
         .map(|entry| (entry.timestamp, entry.usage.input_tokens))
         .collect();
 
-    for single_thread in [true, false] {
-        let sorted = super::flatten_and_sort_entries(batches.clone(), single_thread);
-        let actual_ids: Vec<_> = sorted
-            .iter()
-            .map(|entry| (entry.timestamp, entry.usage.input_tokens))
-            .collect();
-        assert_eq!(actual_ids, expected_ids, "single_thread={single_thread}");
-    }
-    assert!(super::flatten_and_sort_entries(Vec::new(), false).is_empty());
+    let sorted = super::flatten_and_sort_entries(batches);
+    let actual_ids: Vec<_> = sorted
+        .iter()
+        .map(|entry| (entry.timestamp, entry.usage.input_tokens))
+        .collect();
+    assert_eq!(actual_ids, expected_ids);
 }
 
 #[test]
-fn merge_sorted_entries_preserves_order_with_ties_and_a_short_middle_run() {
+fn no_nonempty_batches_produce_no_entries() {
+    assert!(super::flatten_and_sort_entries(Vec::new()).is_empty());
+    assert!(super::flatten_and_sort_entries(vec![vec![], vec![]]).is_empty());
+}
+
+#[test]
+fn tied_timestamps_preserve_file_order_across_empty_and_uneven_batches() {
     use ccusage_core::TimestampMs;
 
     let item = |ms: i64, id: u64| {
@@ -389,10 +411,11 @@ fn merge_sorted_entries_preserves_order_with_ties_and_a_short_middle_run() {
     };
     let runs = vec![
         vec![item(10, 1), item(20, 2), item(50, 3)],
+        vec![],
         vec![item(10, 4), item(20, 5)],
         vec![item(10, 6), item(30, 7), item(50, 8)],
     ];
-    let merged = super::merge_sorted_entries(runs);
+    let merged = super::flatten_and_sort_entries(runs);
     let actual: Vec<_> = merged
         .iter()
         .map(|entry| (entry.timestamp.as_millis(), entry.usage.input_tokens))

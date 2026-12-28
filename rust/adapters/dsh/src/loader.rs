@@ -50,7 +50,7 @@ pub(crate) fn load_entries(cx: &LoadContext<'_>) -> Result<Vec<LoadedEntry>> {
             .flatten()
             .map(|file| file.entries)
             .collect();
-        return Ok(flatten_and_sort_entries(batches, cx.shared.single_thread));
+        return Ok(flatten_and_sort_entries(batches));
     }
     let mut entries = dedupe_preferred(
         loaded
