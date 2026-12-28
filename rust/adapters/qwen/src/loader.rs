@@ -1,4 +1,7 @@
-use ccusage_adapter_common::{dedupe::dedupe_first_wins, source::LoadContext};
+use ccusage_adapter_common::{
+    billing::ModelPriceCache, dedupe::dedupe_first_wins, source::LoadContext,
+    units::read_typed_units_state,
+};
 use ccusage_core::cli::AgentReportKind;
 
 use crate::{LoadedEntry, Result};
@@ -14,13 +17,15 @@ pub(crate) fn load_entries_with_context(cx: &LoadContext<'_>) -> Result<Vec<Load
         let stale = cx.stale_files();
         files.retain(|file| !stale(file));
     }
-    let loaded = ccusage_adapter_common::read_units_flat(
+    let loaded = read_typed_units_state(
         &files,
         shared.single_thread,
         cx.diagnostics,
-        |file| parser::read_chat_file(file, cx.window.timezone(), pricing, cx.diagnostics),
+        |prices: &mut ModelPriceCache, file| {
+            parser::read_chat_file(prices, file, cx.window.timezone(), pricing, cx.diagnostics)
+        },
     );
-    let mut entries = dedupe_first_wins(loaded, parser::entry_id)
+    let mut entries = dedupe_first_wins(loaded.into_iter().flatten().flatten(), parser::entry_id)
         .into_iter()
         .map(|entry| entry.entry)
         .collect::<Vec<_>>();
