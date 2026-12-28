@@ -225,7 +225,6 @@ pub(super) fn read_session_file(
     tz: &JiffTimeZone,
     pricing: PriceTable<'_>,
     diagnostics: &Diagnostics,
-    include_meta: bool,
 ) -> Result<DshSessionFile, UnitError> {
     let mut session = SessionFold::default();
     static PREFILTER: OnceLock<LinePrefilter> = OnceLock::new();
@@ -254,7 +253,7 @@ pub(super) fn read_session_file(
             ControlFlow::<()>::Continue(())
         },
     )?;
-    Ok(session.finish(path, prices, tz, pricing, diagnostics, include_meta))
+    Ok(session.finish(path, prices, tz, pricing, diagnostics))
 }
 
 fn compressed_interruption(failure: ReadFailure) -> Interruption {
@@ -486,7 +485,6 @@ impl SessionFold {
         tz: &JiffTimeZone,
         pricing: PriceTable<'_>,
         diagnostics: &Diagnostics,
-        include_meta: bool,
     ) -> DshSessionFile {
         let Self {
             header,
@@ -530,7 +528,7 @@ impl SessionFold {
         let project = Arc::<str>::from("dsh");
         let project_path = cwd.clone().unwrap_or_else(|| Arc::from("DeepSeek Harness"));
         let mut loaded = Vec::with_capacity(entries.len());
-        let mut meta = Vec::with_capacity(if include_meta { entries.len() } else { 0 });
+        let mut meta = Vec::with_capacity(entries.len());
         for parsed in entries {
             let entry = build_loaded_entry(
                 prices,
@@ -540,13 +538,11 @@ impl SessionFold {
                 pricing,
             );
             loaded.push(entry);
-            if include_meta {
-                meta.push(DshDedupeMeta {
-                    seq: parsed.seq,
-                    provider: parsed.provider,
-                    cwd: cwd.clone(),
-                });
-            }
+            meta.push(DshDedupeMeta {
+                seq: parsed.seq,
+                provider: parsed.provider,
+                cwd: cwd.clone(),
+            });
         }
         DshSessionFile {
             session_id: Some(session_id),
@@ -763,7 +759,6 @@ mod tests {
             &JiffTimeZone::UTC,
             PriceTable::Display,
             &diagnostics,
-            true,
         )
         .unwrap();
         let entries = file
@@ -1254,7 +1249,6 @@ mod tests {
             &JiffTimeZone::UTC,
             PriceTable::Calculate(&pricing),
             &Diagnostics::new("dsh"),
-            false,
         )
         .unwrap();
         assert_eq!(file.entries.len(), 1);
@@ -1280,7 +1274,6 @@ mod tests {
             &JiffTimeZone::UTC,
             PriceTable::Calculate(&pricing),
             &Diagnostics::new("dsh"),
-            false,
         )
         .unwrap();
         assert!(file.entries.is_empty());
