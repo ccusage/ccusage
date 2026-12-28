@@ -78,6 +78,20 @@ fn merge_prefers_resolved_then_placeholder_then_default_model() {
         ),
         "claude-opus-5-5-medium"
     );
+    let placeholder = model_from_id(1533).unwrap();
+    assert_eq!(placeholder, "model_placeholder_m533");
+    assert_eq!(
+        merged_model(Some("MODEL_PLACEHOLDER_M533"), None),
+        placeholder
+    );
+    assert_eq!(
+        merged_model(Some(&placeholder), Some("gemini-neon")),
+        "gemini-neon"
+    );
+    assert_eq!(
+        merged_model(Some("gemini-neon"), Some(&placeholder)),
+        "gemini-neon"
+    );
     assert_eq!(merged_model(None, None), DEFAULT_MODEL);
 }
 
@@ -406,17 +420,24 @@ fn maps_claude_opus_5_5_id_and_placeholder_to_priced_model() {
 }
 
 #[test]
-fn gemini_4_hydrogen_tiered_ids_price_at_the_base_rate_as_an_estimate() {
+fn antigravity_routes_use_their_gemini_base_prices_as_estimates() {
     ccusage_test_support::install_pricing_snapshots();
     let pricing = ccusage_core::PricingMap::load_embedded();
     let usage = TokenUsageRaw {
-        input_tokens: 1_000_000,
-        output_tokens: 1_000_000,
+        input_tokens: 1_000,
+        output_tokens: 200,
+        cache_read_input_tokens: 300,
         ..TokenUsageRaw::default()
     };
-    for model in [
-        "gemini-4-hydrogen-tiered-high",
-        "gemini-4-hydrogen-tiered-xhigh",
+    for (model, expected) in [
+        ("gemini-4-neon-c", 0.006_045),
+        ("gemini-neon", 0.006_045),
+        ("gemini-pro-orchestrator-neon", 0.006_045),
+        ("model_placeholder_m533", 0.006_045),
+        ("gemini-4-hydrogen-tiered-high", 0.003_022_5),
+        ("gemini-4-hydrogen-tiered-xhigh", 0.003_022_5),
+        ("gemini-4-hydrogen-r", 0.003_022_5),
+        ("gemini-flash-worker-agy", 0.003_022_5),
     ] {
         let (cost, missing, estimated) = price_antigravity(
             model,
@@ -426,20 +447,24 @@ fn gemini_4_hydrogen_tiered_ids_price_at_the_base_rate_as_an_estimate() {
             TimestampMs::UNIX_EPOCH,
             ccusage_core::cost::PriceTable::Calculate(&pricing),
         );
-        assert!((cost - 9.0).abs() < 1e-9, "{model}: {cost}");
-        assert!(missing.is_none(), "{model}");
+        assert!((cost - expected).abs() < 1e-12, "{model}: {cost}");
+        assert_eq!(missing, None, "{model}");
         assert!(estimated, "{model}");
     }
 }
 
 #[test]
-fn a_tiered_id_antigravity_was_not_seen_logging_stays_unpriced() {
+fn unrecognized_antigravity_variants_stay_unpriced() {
     ccusage_test_support::install_pricing_snapshots();
     let pricing = ccusage_core::PricingMap::load_embedded();
     for model in [
         "gemini-4-hydrogen-tiered-turbo",
         "gemini-4-hydrogen-tiered-latest",
         "gemini-4-neon-tiered-high",
+        "gemini-4-neon-r",
+        "gemini-4-hydrogen-c",
+        "gemini-flash-worker-other",
+        "model_placeholder_m534",
     ] {
         let (cost, missing, estimated) = price_antigravity(
             model,
@@ -460,31 +485,46 @@ fn a_tiered_id_antigravity_was_not_seen_logging_stays_unpriced() {
 }
 
 #[test]
-fn a_row_for_the_tiered_id_precedes_the_base_rate_estimate() {
+fn a_route_price_wins_before_the_serving_providers_base_estimate() {
     ccusage_test_support::install_pricing_snapshots();
     let mut pricing = ccusage_core::PricingMap::default();
     pricing.load_json(
         r#"{
             "gemini-4-hydrogen": {"input_cost_per_token": 1, "output_cost_per_token": 1},
-            "gemini-4-hydrogen-tiered-high": {"input_cost_per_token": 2, "output_cost_per_token": 2}
+            "gemini-4-hydrogen-tiered-high": {"input_cost_per_token": 2, "output_cost_per_token": 2},
+            "google/gemini-flash-worker-agy": {"input_cost_per_token": 3, "output_cost_per_token": 3},
+            "gemini-4-neon": {"input_cost_per_token": 4, "output_cost_per_token": 4},
+            "vertex_ai/gemini-4-neon": {"litellm_provider": "vertex_ai-language-models", "input_cost_per_token": 6, "output_cost_per_token": 6},
+            "model_placeholder_m533": {"input_cost_per_token": 5, "output_cost_per_token": 5}
         }"#,
     );
-
-    let (cost, missing, estimated) = price_antigravity(
-        "gemini-4-hydrogen-tiered-high",
-        None,
-        None,
-        TokenUsageRaw {
-            input_tokens: 1,
-            ..TokenUsageRaw::default()
-        },
-        TimestampMs::UNIX_EPOCH,
-        ccusage_core::cost::PriceTable::Calculate(&pricing),
-    );
-
-    assert_eq!(cost, 2.0);
-    assert!(missing.is_none());
-    assert!(!estimated);
+    for (model, provider, expected, is_estimate) in [
+        ("gemini-4-hydrogen-tiered-high", None, 2.0, false),
+        (
+            "gemini-flash-worker-agy",
+            Some(API_PROVIDER_GOOGLE_GEMINI),
+            3.0,
+            false,
+        ),
+        ("model_placeholder_m533", None, 5.0, false),
+        ("gemini-neon", Some(API_PROVIDER_GOOGLE_VERTEX), 6.0, true),
+        ("gemini-neon", None, 4.0, true),
+    ] {
+        let (cost, missing, estimated) = price_antigravity(
+            model,
+            None,
+            provider,
+            TokenUsageRaw {
+                input_tokens: 1,
+                ..TokenUsageRaw::default()
+            },
+            TimestampMs::UNIX_EPOCH,
+            ccusage_core::cost::PriceTable::Calculate(&pricing),
+        );
+        assert_eq!(cost, expected, "{model} {provider:?}");
+        assert!(missing.is_none(), "{model}");
+        assert_eq!(estimated, is_estimate, "{model}");
+    }
 }
 
 #[test]

@@ -7,12 +7,24 @@ exit: 0
 ┌────────────┬───────────────────────────┬───────────┬───────────┬───────────────┬─────────────┬───────────────┬─────────────┐
 │ Week       │ Models                    │     Input │    Output │  Cache Create │  Cache Read │  Total Tokens │  Cost (USD) │
 ├────────────┼───────────────────────────┼───────────┼───────────┼───────────────┼─────────────┼───────────────┼─────────────┤
-│ 2026-11-30 │ - gemini-4-hydrogen-tier… │     2,000 │       400 │             0 │           0 │         2,400 │       $0.01 │
+│ 2026-11-30 │ - gemini-4-hydrogen-r     │     8,000 │     1,600 │             0 │       2,400 │        12,000 │       $0.04 │
 │            │ - gemini-4-hydrogen-tier… │           │           │               │             │               │             │
+│            │ - gemini-4-hydrogen-tier… │           │           │               │             │               │             │
+│            │ - gemini-4-neon-c         │           │           │               │             │               │             │
+│            │ - gemini-flash-worker-agy │           │           │               │             │               │             │
+│            │ - gemini-neon             │           │           │               │             │               │             │
+│            │ - gemini-pro-orchestrato… │           │           │               │             │               │             │
+│            │ - model_placeholder_m533  │           │           │               │             │               │             │
 ├────────────┼───────────────────────────┼───────────┼───────────┼───────────────┼─────────────┼───────────────┼─────────────┤
-│ Total      │                           │     2,000 │       400 │             0 │           0 │         2,400 │       $0.01 │
+│ Total      │                           │     8,000 │     1,600 │             0 │       2,400 │        12,000 │       $0.04 │
 └────────────┴───────────────────────────┴───────────┴───────────┴───────────────┴─────────────┴───────────────┴─────────────┘
 
 --- stderr ---
+INFO  Estimated pricing for gemini-4-hydrogen-r: no listed rate covers this usage as logged; cost uses the closest listing.
 INFO  Estimated pricing for gemini-4-hydrogen-tiered-high: no listed rate covers this usage as logged; cost uses the closest listing.
 INFO  Estimated pricing for gemini-4-hydrogen-tiered-xhigh: no listed rate covers this usage as logged; cost uses the closest listing.
+INFO  Estimated pricing for gemini-4-neon-c: no listed rate covers this usage as logged; cost uses the closest listing.
+INFO  Estimated pricing for gemini-flash-worker-agy: no listed rate covers this usage as logged; cost uses the closest listing.
+INFO  Estimated pricing for gemini-neon: no listed rate covers this usage as logged; cost uses the closest listing.
+INFO  Estimated pricing for gemini-pro-orchestrator-neon: no listed rate covers this usage as logged; cost uses the closest listing.
+INFO  Estimated pricing for model_placeholder_m533: no listed rate covers this usage as logged; cost uses the closest listing.

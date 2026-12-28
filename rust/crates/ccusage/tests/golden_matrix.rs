@@ -679,10 +679,38 @@ fn codex_daily_and_session_count_fork_requests_and_archived_copies_alike() {
 }
 
 #[test]
-fn antigravity_estimates_gemini_4_hydrogen_tiered_ids_at_the_base_rate() {
+fn antigravity_keeps_reported_ids_when_estimating_gemini_prices() {
     let fixture = Fixture::new();
     let root = fixture.root();
-    let seeded = golden::antigravity::seed_hydrogen_tiered(root);
+    let seeded = golden::antigravity::seed_estimated_models(root);
+    let expected = [
+        ("gemini-4-hydrogen-r", 0.003_022_5),
+        ("gemini-4-hydrogen-tiered-high", 0.003_022_5),
+        ("gemini-4-hydrogen-tiered-xhigh", 0.003_022_5),
+        ("gemini-4-neon-c", 0.006_045),
+        ("gemini-flash-worker-agy", 0.003_022_5),
+        ("gemini-neon", 0.006_045),
+        ("gemini-pro-orchestrator-neon", 0.006_045),
+        ("model_placeholder_m533", 0.006_045),
+    ];
+    let check_totals = |report: &serde_json::Value| {
+        let totals = &report["totals"];
+        assert_eq!(totals["totalTokens"], 12_000);
+        assert!((totals["totalCost"].as_f64().unwrap() - 0.036_27).abs() < 1e-12);
+        assert!(totals.get("unpricedModels").is_none());
+        assert_eq!(
+            totals["estimatedModels"],
+            serde_json::json!(expected.map(|(model, _)| model))
+        );
+    };
+    let unified = Case::new(
+        "daily",
+        "",
+        &["daily", "--since", "20261206", "--offline", "--json"],
+    );
+    let output = run_case(root, &seeded, &unified);
+    assert_eq!(output.exit, "0", "{}", output.stderr);
+    check_totals(&serde_json::from_str(&output.stdout).unwrap());
     for (kind, rows) in [
         ("daily", "daily"),
         ("weekly", "weekly"),
@@ -698,44 +726,91 @@ fn antigravity_estimates_gemini_4_hydrogen_tiered_ids_at_the_base_rate() {
             output.stderr
         );
         let report: serde_json::Value = serde_json::from_str(&output.stdout).unwrap();
+        check_totals(&report);
         let rows = report[rows].as_array().unwrap();
         assert_eq!(rows.len(), 1, "{kind}");
-        let breakdowns = rows[0]["modelBreakdowns"].as_array().unwrap();
-        let mut models: Vec<_> = breakdowns
+        let mut breakdowns: Vec<_> = rows[0]["modelBreakdowns"]
+            .as_array()
+            .unwrap()
             .iter()
-            .map(|breakdown| {
-                assert!(
-                    breakdown.get("missingPricing").is_none(),
-                    "{kind}: {breakdown}"
-                );
-                assert!(
-                    (breakdown["cost"].as_f64().unwrap() - 0.003).abs() < 1e-12,
-                    "{kind}: {breakdown}"
-                );
-                assert_eq!(breakdown["estimatedPricing"], true, "{kind}: {breakdown}");
-                breakdown["modelName"].as_str().unwrap()
-            })
             .collect();
-        models.sort_unstable();
-        assert_eq!(
-            models,
-            [
-                "gemini-4-hydrogen-tiered-high",
-                "gemini-4-hydrogen-tiered-xhigh"
-            ],
-            "{kind}"
-        );
+        breakdowns.sort_unstable_by_key(|row| row["modelName"].as_str().unwrap());
+        assert_eq!(breakdowns.len(), expected.len(), "{kind}");
+        for (row, (model, cost)) in breakdowns.into_iter().zip(expected) {
+            assert_eq!(row["modelName"], model, "{kind}");
+            assert!(row.get("missingPricing").is_none(), "{kind}: {row}");
+            assert!(
+                (row["cost"].as_f64().unwrap() - cost).abs() < 1e-12,
+                "{kind}: {row}"
+            );
+            assert_eq!(row["estimatedPricing"], true, "{kind}: {row}");
+        }
         golden::assert_case(
             "antigravity",
             root,
             &seeded,
             &Case::new(
                 kind,
-                "hydrogen_tiered_table",
+                "estimated_models_table",
                 &["antigravity", kind, "--offline"],
             ),
         );
     }
+}
+
+#[test]
+fn antigravity_overrides_can_price_a_route_directly_or_change_its_estimate() {
+    let fixture = Fixture::new();
+    let root = fixture.root();
+    let seeded = golden::antigravity::seed_estimated_models(root);
+    let config = fixture.write_file(
+        "pricing.json",
+        r#"{
+            "defaults": { "pricingOverrides": {
+                "gemini-flash-worker-agy": {
+                    "inputCostPerToken": 0.001, "outputCostPerToken": 0, "cacheReadInputTokenCost": 0
+                },
+                "gemini-4-neon": {
+                    "inputCostPerToken": 0.002, "outputCostPerToken": 0, "cacheReadInputTokenCost": 0
+                }
+            }}
+        }"#,
+    );
+    let config = config.to_str().unwrap();
+    let report = |mode| {
+        let args = [
+            "antigravity",
+            "daily",
+            "--offline",
+            "--json",
+            "--mode",
+            mode,
+            "--config",
+            config,
+        ];
+        let case = Case::new("daily", "", &args);
+        let output = run_case(root, &seeded, &case);
+        assert_eq!(output.exit, "0", "{mode}: {}", output.stderr);
+        serde_json::from_str::<serde_json::Value>(&output.stdout).unwrap()
+    };
+
+    let calculated = report("calculate");
+    let rows = calculated["daily"][0]["modelBreakdowns"]
+        .as_array()
+        .unwrap();
+    let price = |name: &str| rows.iter().find(|row| row["modelName"] == name).unwrap();
+    let worker = price("gemini-flash-worker-agy");
+    assert_eq!(worker["cost"], 1.0);
+    assert!(worker.get("estimatedPricing").is_none());
+    let planner = price("gemini-pro-orchestrator-neon");
+    assert_eq!(planner["cost"], 2.0);
+    assert_eq!(planner["estimatedPricing"], true);
+
+    let displayed = report("display");
+    assert_eq!(displayed["totals"]["totalTokens"], 12_000);
+    assert_eq!(displayed["totals"]["totalCost"], 0.0);
+    assert!(displayed["totals"].get("estimatedModels").is_none());
+    assert!(displayed["totals"].get("unpricedModels").is_none());
 }
 
 #[test]

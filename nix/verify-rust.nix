@@ -77,6 +77,7 @@ runCommand "verify-rust"
         end
       ' result.json
     }
+    verify ${../rust/adapters/antigravity/src/parser/model/estimate.rs} gemini_base
     verify ${../rust/adapters/claude/src/blocks/projection/counts.rs} classify_limit
     verify ${../rust/adapters/claude/src/blocks/projection/counts.rs} project_tokens
     verify ${../rust/adapters/claude/src/blocks/window.rs} block_window

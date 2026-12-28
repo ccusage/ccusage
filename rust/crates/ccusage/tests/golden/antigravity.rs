@@ -73,37 +73,38 @@ pub(crate) fn seed_default_roots(root: &Path) -> Vec<(&'static str, Vec<OsString
     Vec::new()
 }
 
-pub(crate) fn seed_hydrogen_tiered(root: &Path) -> Vec<(&'static str, Vec<OsString>)> {
+pub(crate) fn seed_estimated_models(root: &Path) -> Vec<(&'static str, Vec<OsString>)> {
     let conversations = root.join("antigravity/ide/conversations");
     std::fs::create_dir_all(&conversations)
         .expect("failed to create Antigravity conversations directory");
-    let generation = |model, response_id, at| Generation {
-        model: Some(model),
-        timestamp: Some((instant(at).secs(), 0)),
+    let generations = [
+        (Some("gemini-4-hydrogen-tiered-high"), None),
+        (Some("gemini-4-hydrogen-tiered-xhigh"), None),
+        (Some("gemini-4-hydrogen-r"), None),
+        (Some("gemini-flash-worker-agy"), None),
+        (Some("gemini-4-neon-c"), None),
+        (Some("gemini-neon"), None),
+        (Some("gemini-pro-orchestrator-neon"), None),
+        (None, Some(1533)),
+    ]
+    .map(|(model, model_id)| Generation {
+        model,
+        model_id,
+        timestamp: Some((instant("2026-12-06T10:00:00Z").secs(), 0)),
         usage: Some(Usage {
+            model_id,
             input: 1_000,
             total_output: 200,
             visible_output: 200,
+            cache_read: 300,
             provider: Some(API_PROVIDER_GOOGLE_GEMINI),
-            response_id: Some(response_id),
+            response_id: model.or(Some("resp-placeholder")),
             ..Usage::default()
         }),
         ..Generation::default()
-    };
-    let generations = [
-        generation(
-            "gemini-4-hydrogen-tiered-high",
-            "resp-hydrogen-high",
-            "2026-12-06T10:00:00Z",
-        ),
-        generation(
-            "gemini-4-hydrogen-tiered-xhigh",
-            "resp-hydrogen-xhigh",
-            "2026-12-06T10:01:00Z",
-        ),
-    ];
+    });
     create_database(
-        &conversations.join("session-hydrogen.db"),
+        &conversations.join("session-gemini.db"),
         instant("2026-12-06T12:00:00Z"),
         &generation_rows(&generations),
         None,

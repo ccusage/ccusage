@@ -58,6 +58,14 @@ Usage rows use generation, step, linked-record, or trajectory timestamps. Rows
 without any of these are skipped with an invalid-timestamp diagnostic; the
 database's modification time does not date individual records.
 
+[Estimated Gemini prices](../../../docs/guide/antigravity/index.md#estimated-gemini-prices)
+keep the reported ID for grouping and exact price lookups. A numeric
+placeholder such as 1533 (`model_placeholder_m533`) can supply a price
+estimate without taking precedence over a resolved model on a duplicate row.
+Verus checks [which IDs can use each base](src/parser/model/estimate.rs)
+for every input string. Fixtures cover the catalogue prices, exact matches
+and report totals.
+
 ## Build layer
 
 Built in the `adapters` Crane artifact layer with the other per-source

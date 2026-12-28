@@ -88,12 +88,25 @@ databases still contribute usage.
   thinking at the base rate, such as Gemini and Claude, that is a regular
   match; for any other family the base rate is an
   [estimate](/guide/json-output#estimated-prices).
-  `gemini-4-hydrogen-tiered-high` and `gemini-4-hydrogen-tiered-xhigh`, which
-  no provider prices, use the `gemini-4-hydrogen` rate and are also marked as
-  estimates; any other `tiered` ID reports missing pricing unless the catalog
-  lists it. Use `--offline` to avoid a pricing refresh.
+  Use `--offline` to avoid a pricing refresh.
 
 Continuation rows without a model inherit the most recently observed model in the same database. Reports include recorded retry usage and match duplicates by response ID, provider-assigned message ID, or message ID.
+
+### Estimated Gemini prices
+
+Some Antigravity IDs have no separate price in the catalogue. When no
+specific rate is available, ccusage keeps the reported ID and estimates the
+cost using the following base rates.
+
+| Reported ID                                                                                                         | Base rate           |
+| ------------------------------------------------------------------------------------------------------------------- | ------------------- |
+| `gemini-4-hydrogen-tiered-high`, `gemini-4-hydrogen-tiered-xhigh`, `gemini-4-hydrogen-r`, `gemini-flash-worker-agy` | `gemini-4-hydrogen` |
+| `gemini-4-neon-c`, `gemini-neon`, `gemini-pro-orchestrator-neon`, `model_placeholder_m533`                          | `gemini-4-neon`     |
+
+These estimates count towards `totals.totalCost`. In JSON, check
+[`totals.estimatedModels`](/guide/json-output#estimated-prices) for the IDs
+involved. An unlisted variant outside this table, such as another tiered ID,
+does not inherit a rate just because its name looks similar.
 
 ## Configuration
 
@@ -131,8 +144,7 @@ in the report. Set `LOG_LEVEL=0` to silence these warnings.
 :::
 
 ::: details Costs show as zero
-Use `ccusage antigravity daily --mode calculate` and check the model name in
-`--json` output. A model that is not in the embedded pricing catalog is reported
-without an estimate; you can provide a pricing override through the normal
-`pricingOverrides` configuration.
+Run `ccusage antigravity daily --mode calculate --json` and check
+`totals.unpricedModels`. If neither a listed price nor an estimate covers a
+model, set a rate for that ID in `pricingOverrides`.
 :::
