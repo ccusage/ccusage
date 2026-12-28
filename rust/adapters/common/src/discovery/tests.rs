@@ -179,3 +179,159 @@ fn mostly_plain_rollouts_release_the_other_pool_during_discovery() {
         );
     }
 }
+
+fn queued(paths: impl IntoIterator<Item = PathBuf>) -> super::WorkQueue {
+    let queue = super::WorkQueue::new(super::ReadWorkload::GroupedFiles, 1);
+    for (index, path) in paths.into_iter().enumerate() {
+        let file = super::DiscoveredFile {
+            group: 0,
+            index,
+            path,
+            large: false,
+        };
+        queue.push(file, 1);
+    }
+    queue
+}
+
+#[test]
+fn large_files_move_ahead_of_the_backlog_largest_first() {
+    let fixture = Fixture::new();
+    let sized = |name: &str, len: u64| {
+        let path = fixture.write_file(name, "");
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(len)
+            .unwrap();
+        path
+    };
+    let queue = queued([
+        sized("small.jsonl", 1 << 20),
+        sized("large.jsonl", 200 << 20),
+        sized("plain-below-cutoff.jsonl", 100 << 20),
+        sized("large.jsonl.zst", 32 << 20),
+        sized("largest.jsonl", 300 << 20),
+    ]);
+
+    queue.promote_large(super::large_file_cost);
+    queue.close();
+
+    let order = std::iter::from_fn(|| queue.pop())
+        .map(|file| (file.index, file.large))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        order,
+        [(4, true), (3, true), (1, true), (0, false), (2, false)]
+    );
+}
+
+#[test]
+fn readers_do_not_wait_for_a_slow_size_lookup() {
+    let queue = &queued(["a", "b", "c"].map(PathBuf::from));
+    let (asked, observed) = std::sync::mpsc::channel();
+    let (answer, answered) = std::sync::mpsc::channel::<()>();
+
+    std::thread::scope(|scope| {
+        ccusage_core::parallel::spawn_scoped_worker(scope, move || {
+            queue.promote_large(|_| {
+                asked.send(()).unwrap();
+                answered.recv().unwrap();
+                Some(u64::MAX)
+            });
+        });
+        observed
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        let order = (0..3)
+            .map(|_| queue.pop().unwrap())
+            .map(|file| (file.index, file.large))
+            .collect::<Vec<_>>();
+        answer.send(()).unwrap();
+        assert_eq!(order, [(0, false), (1, false), (2, false)]);
+    });
+}
+
+#[test]
+fn a_closed_queue_asks_for_no_sizes() {
+    let queue = queued(["a", "b"].map(PathBuf::from));
+    queue.close();
+
+    queue.promote_large(|_| panic!("asked for a size"));
+}
+
+#[test]
+fn a_reader_panic_drops_the_backlog() {
+    let queue = &queued(["a", "b"].map(PathBuf::from));
+
+    let panicked = std::thread::scope(|scope| {
+        ccusage_core::parallel::spawn_scoped_worker(scope, || {
+            let _worker = super::QueueLifetime {
+                queue,
+                producer: false,
+            };
+            panic!("reader failed");
+        })
+        .join()
+    });
+
+    assert!(panicked.is_err());
+    assert!(queue.pop().is_none());
+}
+
+#[test]
+fn a_parallel_read_takes_a_large_file_ahead_of_earlier_small_ones() {
+    let fixture = Fixture::new();
+    let readers = super::grouped_workers(
+        std::thread::available_parallelism().map_or(1, std::num::NonZero::get),
+    );
+    let small = 4 * readers;
+    let mut paths = (0..small)
+        .map(|index| fixture.write_file(format!("{index:04}.jsonl"), ""))
+        .collect::<Vec<_>>();
+    let large = fixture.write_file("large.jsonl", "");
+    std::fs::File::options()
+        .write(true)
+        .open(&large)
+        .unwrap()
+        .set_len(200 << 20)
+        .unwrap();
+    paths.push(large);
+    let started = std::sync::Mutex::new(Vec::new());
+
+    let results = super::read_discovered_files(
+        false,
+        None,
+        &mut |emit| paths.iter().cloned().for_each(|path| emit(0, path)),
+        |file| {
+            let position = {
+                let mut started = started.lock().unwrap();
+                started.push(file.index);
+                started.len()
+            };
+            if position <= readers {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+        },
+    );
+
+    let position = |index| {
+        started
+            .lock()
+            .unwrap()
+            .iter()
+            .position(|started| *started == index)
+            .unwrap()
+    };
+    assert!(position(small) < 2 * readers);
+    let mut indexes = results
+        .iter()
+        .map(|(file, ())| (file.index, file.large))
+        .collect::<Vec<_>>();
+    indexes.sort_unstable();
+    let expected = (0..=small)
+        .map(|index| (index, index == small))
+        .collect::<Vec<_>>();
+    assert_eq!(indexes, expected);
+}

@@ -232,7 +232,7 @@ fn aggregate_discovered(
                     histories
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
-                        .observe(file.index, meta);
+                        .observe(file.index, file.large, meta);
                 }
                 Ok(metadata)
             })

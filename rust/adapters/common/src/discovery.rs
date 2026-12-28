@@ -1,6 +1,6 @@
 use std::{
     collections::VecDeque,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Condvar, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
@@ -15,6 +15,9 @@ use crate::{
 };
 
 const PLAIN_PATH_BACKLOG: usize = 1024;
+const LARGE_FILE_COST: u64 = 128 << 20;
+// NOTE(2026-12-28): A Zstandard rollout takes about eight times as long per byte on disk as a plain one. It has to be decompressed and expands to several times that size.
+const ZSTD_COST_PER_BYTE: u64 = 8;
 
 /// A one-way hint scoped to two sources of a single report.
 /// Readers never wait for the other source.
@@ -62,6 +65,8 @@ pub struct DiscoveredFile {
     pub group: usize,
     pub index: usize,
     pub path: PathBuf,
+    /// Whether a parallel read moved this file ahead of earlier discoveries because of its size. Serial reads keep discovery order and leave it unset.
+    pub large: bool,
 }
 
 pub type DiscoverFiles<'a> = dyn FnMut(&mut dyn FnMut(usize, PathBuf)) + 'a;
@@ -114,7 +119,7 @@ fn read_paths<T: Send>(
     )
 }
 
-/// Reads files as discovery yields them. Parallel results have no ordering guarantee.
+/// Reads files as discovery yields them. A parallel read takes large files still waiting after discovery first, and its results have no ordering guarantee.
 pub fn read_discovered_files<T: Send>(
     single_thread: bool,
     grouped: Option<GroupedRead<'_>>,
@@ -176,7 +181,12 @@ fn collect_discovered<T: Send>(
 fn index_discovered(discover: &mut DiscoverFiles<'_>, emit: &mut dyn FnMut(DiscoveredFile)) {
     let mut index = 0;
     discover(&mut |group, path| {
-        emit(DiscoveredFile { group, index, path });
+        emit(DiscoveredFile {
+            group,
+            index,
+            path,
+            large: false,
+        });
         index += 1;
     });
 }
@@ -228,7 +238,20 @@ fn read_discovered_in_parallel(
             }
             queue.push(file, workers - readers.count());
         });
+        if matches!(workload, ReadWorkload::GroupedFiles) {
+            queue.promote_large(large_file_cost);
+        }
     });
+}
+
+fn large_file_cost(path: &Path) -> Option<u64> {
+    let len = ccusage_core::profiler::metadata(path).ok()?.len();
+    let cost = if path.extension().is_some_and(|ext| ext == "zst") {
+        len.saturating_mul(ZSTD_COST_PER_BYTE)
+    } else {
+        len
+    };
+    (cost >= LARGE_FILE_COST).then_some(cost)
 }
 
 struct WorkQueue {
@@ -240,6 +263,7 @@ struct WorkQueue {
 }
 
 struct QueueState {
+    large: VecDeque<(u64, DiscoveredFile)>,
     pending: VecDeque<DiscoveredFile>,
     closed: bool,
     waiting_readers: usize,
@@ -247,14 +271,16 @@ struct QueueState {
 
 impl WorkQueue {
     fn new(workload: ReadWorkload, workers: usize) -> Self {
+        // NOTE(2026-12-28): Grouped discovery must run ahead of the readers. A large file found while discovery waits for them starts late and finishes alone.
         let capacity = match workload {
             ReadWorkload::PlainPaths(_) => PLAIN_PATH_BACKLOG,
-            ReadWorkload::GroupedFiles => workers,
+            ReadWorkload::GroupedFiles => usize::MAX,
         };
         Self {
             workload,
             capacity,
             state: Mutex::new(QueueState {
+                large: VecDeque::new(),
                 pending: VecDeque::with_capacity(workers.min(capacity)),
                 closed: false,
                 waiting_readers: 0,
@@ -289,16 +315,19 @@ impl WorkQueue {
 
     fn pop(&self) -> Option<DiscoveredFile> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.pending.is_empty() && !state.closed {
+        if state.is_empty() && !state.closed {
             state.waiting_readers += 1;
             state = self
                 .readable
-                .wait_while(state, |state| state.pending.is_empty() && !state.closed)
+                .wait_while(state, |state| state.is_empty() && !state.closed)
                 .unwrap_or_else(PoisonError::into_inner);
             state.waiting_readers -= 1;
         }
         let wake_producer = state.pending.len() == self.capacity;
-        let file = state.pending.pop_front();
+        let file = match state.large.pop_front() {
+            Some((_, file)) => Some(file),
+            None => state.pending.pop_front(),
+        };
         drop(state);
         if wake_producer {
             self.writable.notify_one();
@@ -306,13 +335,65 @@ impl WorkQueue {
         file
     }
 
+    // NOTE(2026-12-28, #2945): A size lookup can take tens of milliseconds on a network or WSL mount. Ask only about files still queued, outside the lock, so readers never wait for one.
+    fn promote_large(&self, cost: impl Fn(&Path) -> Option<u64>) {
+        let lock = || self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut below = usize::MAX;
+        loop {
+            let (index, path) = {
+                let state = lock();
+                let unseen = state.pending.partition_point(|file| file.index < below);
+                match unseen.checked_sub(1) {
+                    Some(last) if !state.closed => {
+                        let file = &state.pending[last];
+                        (file.index, file.path.clone())
+                    }
+                    _ => return,
+                }
+            };
+            below = index;
+            let Some(cost) = cost(&path) else {
+                continue;
+            };
+            let mut state = lock();
+            if let Ok(position) = state
+                .pending
+                .binary_search_by_key(&index, |file| file.index)
+                && let Some(mut file) = state.pending.remove(position)
+            {
+                file.large = true;
+                let position = state.large.partition_point(|(queued, _)| *queued >= cost);
+                state.large.insert(position, (cost, file));
+            }
+        }
+    }
+
     fn close(&self) {
         self.state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .closed = true;
+        self.wake_all();
+    }
+
+    fn abandon(&self) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.closed = true;
+        state.large.clear();
+        state.pending.clear();
+        drop(state);
+        self.wake_all();
+    }
+
+    fn wake_all(&self) {
         self.readable.notify_all();
         self.writable.notify_all();
+    }
+}
+
+impl QueueState {
+    fn is_empty(&self) -> bool {
+        self.large.is_empty() && self.pending.is_empty()
     }
 }
 
@@ -323,7 +404,9 @@ struct QueueLifetime<'a> {
 
 impl Drop for QueueLifetime<'_> {
     fn drop(&mut self) {
-        if self.producer || thread::panicking() {
+        if thread::panicking() {
+            self.queue.abandon();
+        } else if self.producer {
             self.queue.close();
         }
     }
