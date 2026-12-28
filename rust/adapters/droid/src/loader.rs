@@ -16,6 +16,7 @@ pub(crate) fn load_entries_with_context(cx: &LoadContext<'_>) -> Result<Vec<Load
     let tz = cx.window.timezone();
     let mut files = discover_settings_files(cx.diagnostics)?;
     files.sort();
+    cx.stale_logs().retain_files(&mut files);
     // NOTE(2026-12-26): Model lookup can scan a much larger sidecar. Splitting by settings size would serialize those reads.
     let mut parsed = map_parallel(&files, cx.shared.single_thread, Split::ByCount, |path| {
         load_settings_file(path).unwrap_or_else(|error| {

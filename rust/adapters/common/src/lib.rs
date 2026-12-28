@@ -31,6 +31,7 @@ pub mod rows;
 pub mod source;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;
+pub mod stale;
 #[cfg(test)]
 mod test_source;
 #[cfg(any(test, feature = "testing"))]

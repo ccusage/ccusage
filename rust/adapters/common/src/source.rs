@@ -8,7 +8,7 @@ use ccusage_core::{
     summary_period,
 };
 
-use crate::{pipeline, rows::SourceRow, timestamps::changed_before};
+use crate::{pipeline, rows::SourceRow, stale::StaleLogs};
 
 pub trait UsageSource: Sync {
     fn id(&self) -> &'static str;
@@ -297,17 +297,14 @@ pub struct LoadContext<'a> {
 }
 
 impl LoadContext<'_> {
-    // NOTE(2026-11-23, #2531): A log records only timestamps at or before its last change, so one last changed more than a day before a past `--since` holds no usage in the window, the day being a reserve for clocks that disagree. Sources with a log per session skip reading it unless their report keeps whole sessions, and a skipped log still detects the source.
+    pub fn stale_logs(&self) -> StaleLogs<'_> {
+        StaleLogs::new(self.shared, self.window, self.diagnostics)
+    }
+
+    // NOTE(2026-11-23, #2531): Sources with a log per session skip reading a stale one unless their report keeps whole sessions.
     pub fn stale_files(&self) -> impl Fn(&Path) -> bool + Sync {
-        let cutoff = self.window.prune_before(self.shared.clock.now().into());
-        let diagnostics = self.diagnostics;
-        move |file: &Path| {
-            let stale = cutoff.is_some_and(|cutoff| changed_before(file, cutoff));
-            if stale {
-                diagnostics.skip_stale();
-            }
-            stale
-        }
+        let logs = self.stale_logs();
+        move |file: &Path| logs.is_stale_file(file)
     }
 }
 
