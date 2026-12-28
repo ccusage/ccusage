@@ -17,7 +17,7 @@ pub(crate) fn load_entries_with_context(cx: &LoadContext<'_>) -> Result<Vec<Load
     let pricing = cx.pricing.table(cx.shared.mode);
     let tz = cx.window.timezone();
     let mut db_paths = hermes_state_db_paths()?;
-    // NOTE(2026-12-28): The first database wins a session ID, so skip them only all together.
+    // NOTE(2026-12-28): The first database wins a session ID. Skip databases only when all of them are stale.
     cx.stale_logs()
         .retain_database_groups(&mut db_paths, |_| ());
     let loaded = load_state_db_entries(&db_paths, cx.shared.single_thread, cx.diagnostics);

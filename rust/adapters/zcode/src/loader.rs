@@ -45,7 +45,7 @@ pub(crate) fn load_entries_for_context(cx: &LoadContext<'_>) -> Result<Vec<Loade
     let pricing = cx.pricing.table(cx.shared.mode);
     let tz = cx.window.timezone();
     let mut db_paths = db_paths(shared)?;
-    // NOTE(2026-12-28): The first database wins a usage row ID, so skip them only all together.
+    // NOTE(2026-12-28): The first database wins a usage row ID. Skip databases only when all of them are stale.
     cx.stale_logs()
         .retain_database_groups(&mut db_paths, |_| ());
     let loaded = load_entries_from_databases(&db_paths, tz, shared, pricing, cx.diagnostics);

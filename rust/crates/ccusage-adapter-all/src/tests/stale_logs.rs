@@ -49,7 +49,7 @@ struct Log {
     root: usize,
     records: Vec<Record>,
     modified: u64,
-    // NOTE(2026-12-28): Every copy of a group records the same start, which some formats use to date a record.
+    // NOTE(2026-12-28): Some formats date a record by the start of its session. Give every copy in a group the same start.
     started: u64,
 }
 
@@ -133,7 +133,7 @@ fn june(skipping: bool) -> SharedArgs {
     shared("20990601", None, "UTC", skipping)
 }
 
-// NOTE(2026-12-28): No database counts as unchanged on Windows, where a writer can leave the modification time behind.
+// NOTE(2026-12-28): A writer on Windows can leave the modification time behind. No database counts as unchanged there.
 fn can_skip(history: &History) -> bool {
     !cfg!(windows)
         || !history.files.iter().all(|file| {
@@ -248,7 +248,7 @@ impl Random {
 }
 
 fn generate(layout: &Layout, random: &mut Random) -> Vec<Log> {
-    // NOTE(2026-12-28): A database is stale only if every log in it is, so some roots and some groups hold nothing recent.
+    // NOTE(2026-12-28): A database is stale only if every log in it is. Leave some roots and some groups without anything recent.
     let age = |random: &mut Random| {
         if random.chance(35) {
             40 * DAY
@@ -465,7 +465,7 @@ macro_rules! fallback_time_test {
     };
 }
 
-// NOTE(2026-12-28): A layout with two stores skips one and reads the other, so a stale history is not left wholly unread.
+// NOTE(2026-12-28): A layout with two stores can skip one and read the other. Do not expect a stale history to stay wholly unread.
 macro_rules! mixed_store_tests {
     ($layout:expr) => {
         #[test]

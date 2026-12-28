@@ -35,7 +35,7 @@ fn write(root: &Path, logs: &[&Log]) -> Vec<(PathBuf, u64)> {
 
 const LAYOUT: Layout = Layout {
     env: "CODEBUFF_DATA_DIR",
-    // NOTE(2026-12-28): A chat's session ID includes the root's directory name, so copies need equal names.
+    // NOTE(2026-12-28): A chat's session ID includes the root's directory name. Give the roots equal names so that copies match.
     roots: &["a/manicode", "b/manicode"],
     diverges_across_groups: false,
     skips_alone: true,

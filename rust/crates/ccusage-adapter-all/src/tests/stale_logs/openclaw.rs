@@ -57,7 +57,7 @@ mod database_store {
         for log in logs {
             for record in &log.records {
                 let mut event = event(record);
-                // NOTE(2026-12-28): Without this time the row takes `created_at`.
+                // NOTE(2026-12-28): Without this time the row takes `created_at`. Remove it to reach that fallback.
                 if is_untimed(record) {
                     event["message"]
                         .as_object_mut()
@@ -95,7 +95,7 @@ mod database_store {
     fallback_time_test!(LAYOUT);
 }
 
-// NOTE(2026-12-28): Both stores, as a migration leaves them, with some records in each and some in both.
+// NOTE(2026-12-28): A migration leaves both stores behind. Put some records in each and some in both, so that the preference between them crosses the cutoff.
 mod jsonl_beside_a_database {
     use super::*;
 

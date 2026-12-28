@@ -28,7 +28,7 @@ pub(super) fn load_directories(
     let context = UsageLoadContext::new(shared);
     let tz = context.window().timezone();
     let window = DateWindow::from_shared(shared, tz);
-    // NOTE(2026-12-28): A message outside the window is dropped before it can claim its ID, so a stale file changes nothing.
+    // NOTE(2026-12-28): A message outside the window is dropped before it can claim its ID. A stale file therefore changes nothing.
     let stale = StaleLogs::new(shared, context.window(), diagnostics);
     let mut collector = EntryCollector::default();
     let message_dirs = directories

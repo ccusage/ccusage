@@ -82,7 +82,7 @@ where
     })
 }
 
-// NOTE(2026-12-28): SQLite puts `-wal` and `-journal` beside the file a link points to, so resolve the path first.
+// NOTE(2026-12-28): SQLite puts `-wal` and `-journal` beside the file a link points to. Resolve the path before calling this.
 fn sidecar(database: &Path, suffix: &str) -> PathBuf {
     let mut sidecar = database.as_os_str().to_owned();
     sidecar.push(suffix);

@@ -301,7 +301,7 @@ impl LoadContext<'_> {
         StaleLogs::new(self.shared, self.window, self.diagnostics)
     }
 
-    // NOTE(2026-11-23, #2531): Sources with a log per session skip reading a stale one unless their report keeps whole sessions.
+    // NOTE(2026-11-23, #2531): A stale log holds no usage in the window, but a report can keep whole sessions. Sources with a log per session skip it only when the report does not.
     pub fn stale_files(&self) -> impl Fn(&Path) -> bool + Sync {
         let logs = self.stale_logs();
         move |file: &Path| logs.is_stale_file(file)

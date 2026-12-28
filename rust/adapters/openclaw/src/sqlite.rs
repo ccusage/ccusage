@@ -81,7 +81,7 @@ pub(super) fn collect_sqlite_entries(
         .iter()
         .flat_map(|root| collect_agent_databases(root, diagnostics))
         .collect::<Vec<_>>();
-    // NOTE(2026-12-28): The first database wins an event ID, so skip them only all together.
+    // NOTE(2026-12-28): The first database wins an event ID. Skip databases only when all of them are stale.
     stale.retain_database_groups(&mut databases, |_| ());
     let mut entries = Vec::new();
     for database in databases {

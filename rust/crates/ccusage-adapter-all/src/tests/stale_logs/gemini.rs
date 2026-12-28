@@ -16,7 +16,7 @@ fn write(root: &Path, logs: &[&Log]) -> Vec<(PathBuf, u64)> {
                 }
                 message
             });
-            // NOTE(2026-12-28): Only a whole JSON document dates a record by the file's time.
+            // NOTE(2026-12-28): Only a whole JSON document dates a record by the file's time. JSONL drops a record without one, so write a document when a record has no time.
             let (extension, contents) = if log.records.iter().any(is_untimed) {
                 let mut document = session;
                 document["messages"] = messages.collect::<Vec<_>>().into();

@@ -19,7 +19,7 @@ pub(crate) fn load_entries(cx: &LoadContext<'_>) -> Result<Vec<LoadedEntry>> {
         .iter()
         .filter_map(|path| db_path(path))
         .collect();
-    // NOTE(2026-12-28): The first database wins a message ID, so skip them only all together.
+    // NOTE(2026-12-28): The first database wins a message ID. Skip databases only when all of them are stale.
     cx.stale_logs()
         .retain_database_groups(&mut db_paths, |_| ());
     let pricing = cx.pricing.table(cx.shared.mode);

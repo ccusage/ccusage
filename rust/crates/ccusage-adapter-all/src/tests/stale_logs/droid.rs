@@ -15,7 +15,7 @@ fn write(root: &Path, logs: &[&Log]) -> Vec<(PathBuf, u64)> {
                 "model": "claude-sonnet-4-20250514",
                 "tokenUsage": {"inputTokens": input, "outputTokens": output},
             });
-            // NOTE(2026-12-28): Without this time the snapshot takes the file's.
+            // NOTE(2026-12-28): Without this time the snapshot takes the file's. Remove it to reach that fallback.
             if !log.records.iter().any(is_untimed) {
                 settings["providerLockTimestamp"] = when(at).rfc3339_millis().into();
             }

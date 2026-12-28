@@ -18,7 +18,7 @@ pub(crate) fn load_entries_with_context(cx: &LoadContext<'_>) -> Result<Vec<Load
     let tz = cx.window.timezone();
     let mut files = discover_chat_files(cx.diagnostics)?;
     files.sort();
-    // NOTE(2026-12-28): The later of two copies of a chat wins whatever its timestamps, so keep the copies together.
+    // NOTE(2026-12-28): The later of two copies of a chat wins whatever its timestamps. Keep the copies together.
     cx.stale_logs()
         .retain_file_groups(&mut files, |file| derive_context(file).session_id);
     let loaded = read_documents(

@@ -14,7 +14,7 @@ use super::{
 pub(crate) fn load_entries_for_context(cx: &LoadContext<'_>) -> Result<Vec<LoadedEntry>> {
     let pricing = cx.pricing.table(cx.shared.mode);
     let mut databases = conversation_db_paths(cx.diagnostics, cx.shared.debug)?;
-    // NOTE(2026-12-28): Events that share a usage ID merge across databases whatever their names, and the earliest time wins, so skip them only all together.
+    // NOTE(2026-12-28): Events that share a usage ID merge across databases whatever their names, and the earliest time wins. Skip databases only when all of them are stale.
     cx.stale_logs()
         .retain_database_groups(&mut databases, |_| ());
     let parsed = read_databases(
