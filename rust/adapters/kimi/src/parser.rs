@@ -123,6 +123,8 @@ pub(super) fn read_wire_file(
     let prefilter =
         PREFILTER.get_or_init(|| LinePrefilter::any(&[br#""token_usage""#, br#""usage.record""#]));
     let session_id = Arc::<str>::from(file.session_id.as_str());
+    let project = Arc::<str>::from("kimi");
+    let project_path = Arc::<str>::from("Kimi");
     let mut entries = Vec::new();
     jsonl::read_records::<KimiWireLine>(
         path,
@@ -134,7 +136,7 @@ pub(super) fn read_wire_file(
                 entries.push(kimi_entry_to_loaded(
                     prices,
                     entry,
-                    &session_id,
+                    (&project, &session_id, &project_path),
                     tz,
                     pricing,
                 ));
@@ -379,7 +381,7 @@ impl KimiUsageEntry {
 fn kimi_entry_to_loaded(
     prices: &mut ModelPriceCache,
     entry: KimiUsageEntry,
-    session_id: &Arc<str>,
+    (project, session_id, project_path): (&Arc<str>, &Arc<str>, &Arc<str>),
     tz: &JiffTimeZone,
     pricing: PriceTable<'_>,
 ) -> LoadedEntry {
@@ -389,9 +391,9 @@ fn kimi_entry_to_loaded(
     LoadedEntry {
         date: date_at(entry.timestamp, tz),
         timestamp: entry.timestamp,
-        project: prices.intern("kimi"),
+        project: Arc::clone(project),
         session_id: Arc::clone(session_id),
-        project_path: prices.intern("Kimi"),
+        project_path: Arc::clone(project_path),
         cost,
         extra_total_tokens: entry.report_remainder,
         credits: None,
@@ -420,7 +422,7 @@ fn price_kimi_usage(
         (&entry.model, entry.logged_model.as_deref(), variant),
         usage,
         0,
-        Some(entry.timestamp),
+        entry.timestamp,
         pricing,
         &mut |map| {
             let names = model_candidates(entry);
@@ -644,7 +646,11 @@ mod tests {
         let entry = kimi_entry_to_loaded(
             &mut ModelPriceCache::default(),
             entry,
-            &Arc::from("session-a"),
+            (
+                &Arc::from("kimi"),
+                &Arc::from("session-a"),
+                &Arc::from("Kimi"),
+            ),
             &JiffTimeZone::UTC,
             PriceTable::Calculate(&pricing),
         );
@@ -676,7 +682,11 @@ mod tests {
         let loaded = kimi_entry_to_loaded(
             &mut ModelPriceCache::default(),
             entry,
-            &Arc::from("session"),
+            (
+                &Arc::from("kimi"),
+                &Arc::from("session"),
+                &Arc::from("Kimi"),
+            ),
             &jiff::tz::TimeZone::UTC,
             PriceTable::Calculate(&pricing),
         );
@@ -732,7 +742,11 @@ mod tests {
         let loaded = kimi_entry_to_loaded(
             &mut prices,
             at_cutoff,
-            &Arc::from("session"),
+            (
+                &Arc::from("kimi"),
+                &Arc::from("session"),
+                &Arc::from("Kimi"),
+            ),
             &jiff::tz::TimeZone::UTC,
             PriceTable::Calculate(&pricing),
         );

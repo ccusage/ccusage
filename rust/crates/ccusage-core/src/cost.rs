@@ -122,33 +122,6 @@ fn price_entry_with<'a>(
     }
 }
 
-pub fn price_with_handle(
-    usage: crate::TokenUsageRaw,
-    granularity: UsageGranularity,
-    reasoning_tokens: u64,
-    timestamp: Option<crate::TimestampMs>,
-    handle: Option<PricingHandle>,
-    has_candidates: bool,
-) -> (f64, bool, bool) {
-    let usage = crate::TokenUsageRaw {
-        output_tokens: usage.output_tokens.saturating_add(reasoning_tokens),
-        ..usage
-    };
-    match handle {
-        Some(handle) => {
-            let cost = handle.with_rates_at(timestamp, |rates| {
-                resolved_charge(usage, granularity, *rates)
-            });
-            (cost, false, handle.is_estimate())
-        }
-        None => (
-            0.0,
-            has_candidates && crate::total_usage_tokens(usage) != 0,
-            false,
-        ),
-    }
-}
-
 pub fn price_resolved_usage(
     model: &str,
     usage: crate::TokenUsageRaw,

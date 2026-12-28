@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use ccusage_adapter_common::{
     flatten_and_sort_entries, source::LoadContext, units::read_document_batches,
 };
@@ -23,9 +25,19 @@ pub(crate) fn load_entries(cx: &LoadContext<'_>) -> Result<Vec<LoadedEntry>> {
                 Some("jsonl") => parse_jsonl_file(file, cx.diagnostics)?,
                 _ => parse_json_file(reader, file, cx.diagnostics)?,
             };
+            let project = Arc::<str>::from("gemini");
+            let project_path = Arc::<str>::from("Gemini");
             Ok(events
                 .into_iter()
-                .map(|event| event_to_loaded(&mut reader.prices, event, tz, pricing))
+                .map(|event| {
+                    event_to_loaded(
+                        &mut reader.prices,
+                        event,
+                        (&project, &project_path),
+                        tz,
+                        pricing,
+                    )
+                })
                 .collect())
         },
     );

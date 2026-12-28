@@ -392,7 +392,7 @@ pub(super) fn price_codebuff(
         (&entry.model, Some(entry.provider.as_str()), None),
         entry.usage,
         0,
-        Some(entry.timestamp),
+        entry.timestamp,
         pricing,
         &mut |map| {
             let candidates = codebuff_model_candidates(entry);

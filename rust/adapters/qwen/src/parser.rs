@@ -78,6 +78,7 @@ pub(super) fn read_chat_file(
 ) -> std::result::Result<Vec<QwenEntry>, UnitError> {
     static PREFILTER: OnceLock<LinePrefilter> = OnceLock::new();
     let prefilter = PREFILTER.get_or_init(|| LinePrefilter::all(&[br#""usageMetadata""#]));
+    let project = Arc::<str>::from("qwen");
     let project_path =
         Arc::<str>::from(paths::project_from_file(file).unwrap_or_else(|| "unknown".to_string()));
     let mut entries = Vec::new();
@@ -89,7 +90,7 @@ pub(super) fn read_chat_file(
         |number, record, diagnostics| match parse_line(
             prices,
             file,
-            &project_path,
+            (&project, &project_path),
             &record,
             tz,
             pricing,
@@ -118,7 +119,7 @@ struct MissingTimestamp;
 fn parse_line(
     prices: &mut ModelPriceCache,
     file: &Path,
-    project_path: &Arc<str>,
+    (project, project_path): (&Arc<str>, &Arc<str>),
     record: &QwenLine,
     tz: &JiffTimeZone,
     pricing: PriceTable<'_>,
@@ -206,7 +207,7 @@ fn parse_line(
             recorded_cost: None,
             timestamp,
             date: date_at(timestamp, tz),
-            project: prices.intern("qwen"),
+            project: Arc::clone(project),
             session_id: Arc::from(session_id),
             project_path: Arc::clone(project_path),
             cost,
@@ -234,7 +235,7 @@ fn price_qwen(
         (model, None, None),
         usage,
         reasoning_tokens,
-        Some(timestamp),
+        timestamp,
         pricing,
         &mut |map| {
             let candidates = qwen_model_candidates(model);
@@ -353,7 +354,7 @@ mod tests {
         let entry = parse_line(
             &mut ModelPriceCache::default(),
             Path::new("/tmp/project/chat.jsonl"),
-            &Arc::from("unknown"),
+            (&Arc::from("qwen"), &Arc::from("unknown")),
             &record,
             &jiff::tz::TimeZone::UTC,
             PriceTable::Calculate(&pricing),
@@ -427,7 +428,7 @@ mod tests {
         parse_line(
             &mut ModelPriceCache::default(),
             Path::new("/tmp/project/chat.jsonl"),
-            &Arc::from("unknown"),
+            (&Arc::from("qwen"), &Arc::from("unknown")),
             &record,
             &jiff::tz::TimeZone::UTC,
             pricing,
@@ -516,7 +517,7 @@ mod tests {
         let entry = parse_line(
             &mut ModelPriceCache::default(),
             Path::new("/tmp/project/chat.jsonl"),
-            &Arc::from("unknown"),
+            (&Arc::from("qwen"), &Arc::from("unknown")),
             &record,
             &jiff::tz::TimeZone::UTC,
             PriceTable::Calculate(&pricing),

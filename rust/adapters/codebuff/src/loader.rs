@@ -27,9 +27,19 @@ pub(crate) fn load_entries_with_context(cx: &LoadContext<'_>) -> Result<Vec<Load
         cx.diagnostics,
         |reader, path| {
             let entries = load_chat_file(reader, path, cx.diagnostics)?;
+            let project = Arc::<str>::from("codebuff");
+            let project_path = Arc::<str>::from("Codebuff");
             Ok(entries
                 .into_iter()
-                .map(|entry| to_loaded_entry(&mut reader.prices, entry, tz, pricing))
+                .map(|entry| {
+                    to_loaded_entry(
+                        &mut reader.prices,
+                        entry,
+                        (&project, &project_path),
+                        tz,
+                        pricing,
+                    )
+                })
                 .collect::<Vec<_>>())
         },
     );
@@ -43,6 +53,7 @@ pub(crate) fn load_entries_with_context(cx: &LoadContext<'_>) -> Result<Vec<Load
 fn to_loaded_entry(
     prices: &mut ModelPriceCache,
     entry: CodebuffEntry,
+    (project, project_path): (&Arc<str>, &Arc<str>),
     tz: &JiffTimeZone,
     pricing: PriceTable<'_>,
 ) -> LoadedEntry {
@@ -50,9 +61,9 @@ fn to_loaded_entry(
     LoadedEntry {
         date: date_at(entry.timestamp, tz),
         timestamp: entry.timestamp,
-        project: prices.intern("codebuff"),
+        project: Arc::clone(project),
         session_id: Arc::from(entry.session_id),
-        project_path: prices.intern("Codebuff"),
+        project_path: Arc::clone(project_path),
         cost,
         extra_total_tokens: entry.extra_total_tokens,
         credits: (entry.credits > 0.0).then_some(entry.credits),
@@ -436,6 +447,7 @@ mod tests {
             to_loaded_entry(
                 &mut prices,
                 entry,
+                (&Arc::from("codebuff"), &Arc::from("Codebuff")),
                 &JiffTimeZone::UTC,
                 PriceTable::Calculate(&pricing),
             )

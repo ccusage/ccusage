@@ -604,6 +604,7 @@ fn normalize_session_input(tokens: GeminiTokens) -> (u64, u64) {
 pub(super) fn event_to_loaded(
     prices: &mut ModelPriceCache,
     event: GeminiUsageEvent,
+    (project, project_path): (&Arc<str>, &Arc<str>),
     tz: &JiffTimeZone,
     pricing: PriceTable<'_>,
 ) -> LoadedEntry {
@@ -620,7 +621,7 @@ pub(super) fn event_to_loaded(
         (&event.model, None, None),
         usage,
         event.reasoning_tokens,
-        Some(event.timestamp),
+        event.timestamp,
         pricing,
         &mut |map| {
             let names = model_candidates(&event.model);
@@ -635,9 +636,9 @@ pub(super) fn event_to_loaded(
     LoadedEntry {
         date: date_at(event.timestamp, tz),
         timestamp: event.timestamp,
-        project: prices.intern("gemini"),
+        project: Arc::clone(project),
         session_id: Arc::from(event.session_id),
-        project_path: prices.intern("Gemini"),
+        project_path: Arc::clone(project_path),
         cost,
         extra_total_tokens,
         credits: None,
@@ -837,6 +838,7 @@ mod tests {
         let entry = event_to_loaded(
             &mut ModelPriceCache::default(),
             event.at("session", TimestampMs::UNIX_EPOCH),
+            (&Arc::from("gemini"), &Arc::from("Gemini")),
             &JiffTimeZone::UTC,
             PriceTable::Calculate(&pricing),
         );
@@ -865,6 +867,7 @@ mod tests {
             let entry = event_to_loaded(
                 &mut ModelPriceCache::default(),
                 event.at("session", TimestampMs::UNIX_EPOCH),
+                (&Arc::from("gemini"), &Arc::from("Gemini")),
                 &JiffTimeZone::UTC,
                 PriceTable::Display,
             );

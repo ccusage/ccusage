@@ -1,16 +1,52 @@
-use std::ffi::OsStr;
+use std::{ffi::OsStr, path::PathBuf};
 
 use ccusage_adapter_common::{
     billing::ModelPriceCache, dedupe::dedupe_preferred, flatten_and_sort_entries,
     source::LoadContext, units::read_typed_units_state,
 };
+use ccusage_core::{Diagnostics, cost::PriceTable};
+use jiff::tz::TimeZone as JiffTimeZone;
 
 use crate::{LoadedEntry, Result};
 
 use super::{
-    parser::{dsh_record_key, dsh_record_preferred_over, read_session_file},
+    parser::{DshSessionFile, dsh_record_key, dsh_record_preferred_over, read_session_file},
     paths::discover_session_files,
 };
+
+fn read_sessions(
+    files: &[PathBuf],
+    single_thread: bool,
+    tz: &JiffTimeZone,
+    pricing: PriceTable<'_>,
+    diagnostics: &Diagnostics,
+    include_meta: bool,
+) -> Vec<Option<DshSessionFile>> {
+    read_typed_units_state(
+        files,
+        single_thread,
+        diagnostics,
+        |prices: &mut ModelPriceCache, file| {
+            read_session_file(prices, file, tz, pricing, diagnostics, include_meta)
+        },
+    )
+}
+
+fn all_sessions_unique(loaded: &[Option<DshSessionFile>]) -> bool {
+    let mut sessions = ccusage_core::fast::FxHashSet::default();
+    for file in loaded.iter().flatten() {
+        if !file.entries.is_empty()
+            && (!file.strict_seq
+                || file
+                    .session_id
+                    .as_ref()
+                    .is_none_or(|id| !sessions.insert(id.as_ref())))
+        {
+            return false;
+        }
+    }
+    true
+}
 
 pub(crate) fn load_entries(cx: &LoadContext<'_>) -> Result<Vec<LoadedEntry>> {
     let mut files = discover_session_files(cx.diagnostics)?;
@@ -20,30 +56,15 @@ pub(crate) fn load_entries(cx: &LoadContext<'_>) -> Result<Vec<LoadedEntry>> {
     });
     let pricing = cx.pricing.table(cx.shared.mode);
     let tz = cx.window.timezone();
-    let loaded = read_typed_units_state(
+    let loaded = read_sessions(
         &files,
         cx.shared.single_thread,
+        tz,
+        pricing,
         cx.diagnostics,
-        |prices: &mut ModelPriceCache, file| {
-            read_session_file(prices, file, tz, pricing, cx.diagnostics)
-        },
+        false,
     );
-    let mut sessions = ccusage_core::fast::FxHashSet::default();
-    let mut all_unique = true;
-    for file in loaded.iter().flatten() {
-        if !file.entries.is_empty()
-            && (!file.strict_seq
-                || file
-                    .session_id
-                    .as_ref()
-                    .is_none_or(|id| !sessions.insert(id.as_ref())))
-        {
-            all_unique = false;
-            break;
-        }
-    }
-    drop(sessions);
-    if all_unique {
+    if all_sessions_unique(&loaded) {
         let batches = loaded
             .into_iter()
             .flatten()
@@ -51,6 +72,9 @@ pub(crate) fn load_entries(cx: &LoadContext<'_>) -> Result<Vec<LoadedEntry>> {
             .collect();
         return Ok(flatten_and_sort_entries(batches, cx.shared.single_thread));
     }
+    drop(loaded);
+    let silent = Diagnostics::new("dsh");
+    let loaded = read_sessions(&files, cx.shared.single_thread, tz, pricing, &silent, true);
     let mut entries = dedupe_preferred(
         loaded
             .into_iter()

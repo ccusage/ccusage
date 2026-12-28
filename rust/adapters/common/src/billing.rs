@@ -1,10 +1,8 @@
-use std::sync::Arc;
-
 use ccusage_core::{
     TimestampMs, TokenUsageRaw,
     cost::{
-        EntryPrice, EntryPricing, PriceTable, UsageGranularity, price_entry, price_entry_on_route,
-        price_with_handle,
+        EntryPrice, EntryPricing, PriceTable, price_entry, price_entry_on_route,
+        price_resolved_usage,
     },
     pricing::{
         BillingRoute, PricingHandle, PricingMap, direct_billing_vendor, host_billing_vendor,
@@ -84,31 +82,27 @@ struct CachedHandle {
     handle: Option<PricingHandle>,
 }
 
-/// Per-worker cache of resolved [`PricingHandle`] values and interned static labels.
+/// Per-worker cache of resolved [`PricingHandle`] values.
 #[derive(Default)]
 pub struct ModelPriceCache {
     entries: Vec<CachedHandle>,
-    labels: Vec<(&'static str, Arc<str>)>,
 }
 
 impl ModelPriceCache {
-    #[inline(never)]
-    pub fn intern(&mut self, value: &'static str) -> Arc<str> {
-        if let Some((_, cached)) = self.labels.iter().find(|(key, _)| *key == value) {
-            return Arc::clone(cached);
-        }
-        let shared = Arc::<str>::from(value);
-        self.labels.push((value, Arc::clone(&shared)));
-        shared
+    #[cfg(any(test, feature = "testing"))]
+    pub fn cached_models(&self) -> Vec<&str> {
+        self.entries
+            .iter()
+            .map(|entry| entry.model.as_str())
+            .collect()
     }
 
-    #[inline(never)]
     pub fn price_request(
         &mut self,
         key: (&str, Option<&str>, Option<&'static str>),
         usage: TokenUsageRaw,
         reasoning_tokens: u64,
-        timestamp: Option<TimestampMs>,
+        timestamp: TimestampMs,
         pricing: PriceTable<'_>,
         resolve: &mut dyn FnMut(&PricingMap) -> Option<PricingHandle>,
     ) -> (f64, Option<String>, bool) {
@@ -130,17 +124,16 @@ impl ModelPriceCache {
             });
             handle
         };
-        let (cost, missing, estimated) = price_with_handle(
-            usage,
-            UsageGranularity::Request,
-            reasoning_tokens,
-            timestamp,
-            handle,
-            true,
-        );
-        let missing_model =
-            missing.then(|| ccusage_core::model_aliases::resolve_model_name(model).into_owned());
-        (cost, missing_model, estimated)
+        let usage = TokenUsageRaw {
+            output_tokens: usage.output_tokens.saturating_add(reasoning_tokens),
+            ..usage
+        };
+        let (cost, missing_model) = price_resolved_usage(model, usage, timestamp, handle.as_ref());
+        (
+            cost,
+            missing_model,
+            handle.is_some_and(|handle| handle.is_estimate()),
+        )
     }
 }
 
@@ -264,7 +257,7 @@ mod tests {
                 ("m", Some("s1"), Some("v1")),
                 usage,
                 0,
-                None,
+                TimestampMs::UNIX_EPOCH,
                 PriceTable::Calculate(&pricing),
                 &mut |map| {
                     lookups += 1;
@@ -279,7 +272,7 @@ mod tests {
             ("m", Some("s1"), Some("v2")),
             usage,
             0,
-            None,
+            TimestampMs::UNIX_EPOCH,
             PriceTable::Calculate(&pricing),
             &mut |map| {
                 lookups += 1;
@@ -293,7 +286,7 @@ mod tests {
             ("m", None, None),
             usage,
             0,
-            None,
+            TimestampMs::UNIX_EPOCH,
             PriceTable::Display,
             &mut |_| {
                 lookups += 1;
@@ -304,6 +297,5 @@ mod tests {
             (display_cost, missing, estimated, lookups),
             (0.0, None, false, 2)
         );
-        assert!(Arc::ptr_eq(&cache.intern("agent"), &cache.intern("agent")));
     }
 }
