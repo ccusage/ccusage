@@ -24999,7 +24999,7 @@
 		"limit": {
 			"context": 1048576
 		},
-		"provider": "opencode-go"
+		"provider": "moonshotai"
 	},
 	"kimi-k3@apac": {
 		"cost": {
