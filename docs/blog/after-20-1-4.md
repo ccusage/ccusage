@@ -1,6 +1,6 @@
 ---
 title: 'What’s new in ccusage 20.1.5'
-description: 'We rewrote ccusage in Blood and kept Rust. See how we caught billing bugs, why we gave up a 20× speed-up and what changed for ten reports after v20.1.4.'
+description: 'We rewrote ccusage in Blood and kept Rust. On Linux, ccusage daily takes 27% less time with 30% less memory than v20.1.4, plus billing fixes.'
 date: 2026-12-27
 ---
 
@@ -10,7 +10,7 @@ import ReportComparison from './ReportComparison.vue'
 
 # What’s new in ccusage 20.1.5 {#i-rewrote-ccusage-in-blood-and-kept-rust}
 
-_27 December 2026 · ryoppippi_
+_27 December 2026, updated 28 December · ryoppippi_
 
 We rewrote `ccusage` in [Blood](https://github.com/ccusage/ccusage/pull/2786) to find out whether it could run faster. A few days later we were looking at two bills for a million output tokens. One said $9.00. The other said $7.50.
 
@@ -18,9 +18,9 @@ We now had two implementations of the same command, right down to the names of t
 
 We kept Rust. Finding out where the two versions disagreed turned out to be the best reason to have written the second one.
 
-After [fixing a Claude undercount](#the-bug-i-found-while-writing-this-post), the combined `ccusage daily` report took **18.5% less time** and used **18.6% less peak memory** than v20.1.4 on 16 GB of generated logs on Linux. On the M5 Max, a Claude daily report on our own history took **15.4% less time** and used **23.6% less peak memory**.
+In the final pre-release build, the combined `ccusage daily` report took **27% less time** and used **30% less peak memory** than v20.1.4 on 16 GB of generated logs on Linux. Earlier, at [`9ab770a32`](https://github.com/ccusage/ccusage/commit/9ab770a328c905ee45a2c14197eaebc530b53e4e), a Claude daily report on our own history on the M5 Max took 15.4% less time and used 23.6% less peak memory.
 
-[Results after the fix](#how-much-of-the-speed-up-survived-the-fix) · [Why we kept Rust](#a-second-implementation-makes-a-good-witness) · [How to repeat the comparison](#how-to-repeat-the-linux-run)
+[Final numbers for 20.1.5](#the-final-numbers-for-20-1-5) · [Why we kept Rust](#a-second-implementation-makes-a-good-witness) · [How to repeat the comparison](#how-to-repeat-the-linux-run)
 
 ## The first comparison, before the Claude fix {#what-changed-when-i-ran-it}
 
@@ -32,7 +32,7 @@ The part we liked best was getting a month-by-month Claude report in about the t
 
 <ReportComparison />
 
-These numbers predate the Claude billing fix. We [ran the comparison again after it landed](#how-much-of-the-speed-up-survived-the-fix).
+These numbers predate the Claude billing fixes and the later memory and scheduling work. We ran the comparison again [after the first fix](#how-much-of-the-speed-up-survived-the-fix) and once more [for the final pre-release build](#the-final-numbers-for-20-1-5).
 
 Pick a metric, then select one of the ten commands to see all three results. The third executable is a byte-for-byte copy of the second. That tells us how much faster a program can look simply by racing itself.
 
@@ -47,7 +47,7 @@ What happens when we run `ccusage claude daily --offline --json` on a real histo
 | M3 Pro, 11 cores, 36 GiB RAM, 1 TB SSD  |        −1.9% |    +0.7% |               −23.7% |
 | M5 Max, 18 cores, 128 GiB RAM, 2 TB SSD |       −13.4% |    −0.3% |               −20.7% |
 
-Each percentage compares the two medians on **one** machine. On both, the newer build finished first in all 12 pairs. The striking difference on the M3 Pro was how much less memory it used. Saving almost a quarter of the memory translated into very little extra speed.
+Each percentage compares the two medians on **one** machine between v20.1.4 and `c20dc43dd`. On both, the newer build finished first in all 12 pairs. The striking difference on the M3 Pro was how much less memory it used. Saving almost a quarter of the memory translated into very little extra speed.
 
 ::: details Was the M3 Pro waiting for its SSD?
 
@@ -192,9 +192,96 @@ We went back to the second Linux machine after [#2946](https://github.com/ccusag
 
 The combined report went from **1,339 to 1,091 ms** (18.5% less time) and from **935 to 761 MiB** (18.6% less peak memory). The control took 1,107 ms. The new build beat v20.1.4 in all twelve rounds. The executable grew from 7,467,944 to 8,784,008 bytes on this machine. All [360 measurements](/blog/release-integration.csv) have matching output hashes for each command. As before, we checked the completed responses separately.
 
-On the M5 Max we ran v20.1.4, `c20dc43dd` and [the new arm64 build](https://github.com/ccusage/ccusage/actions/runs/52075618126) on the same local history. We gave each build two warm-ups and ran all six orders twice. Compared with v20.1.4, the corrected Claude daily report took **15.4% less time** and **23.6% less peak memory**. It used 0.4% more CPU time. The two newer builds were within 1% of each other on all three measures. macOS reported nominal thermal conditions throughout.
+On the M5 Max we ran v20.1.4, `c20dc43dd` and [the `9ab770a32` arm64 build](https://github.com/ccusage/ccusage/actions/runs/52075618126) on the same local history. We gave each build two warm-ups and ran all six orders twice. Compared with v20.1.4, the corrected Claude daily report took **15.4% less time** and **23.6% less peak memory**. It used 0.4% more CPU time. The two newer builds were within 1% of each other on all three measures. macOS reported nominal thermal conditions throughout.
 
 This time we wanted the answers to differ. The output count changed on 24 days. With one worker and with the usual pool, all four daily counts matched our independent tally from the completed responses.
+
+## What landed before the release
+
+We hadn't tagged 20.1.5 yet. Between `9ab770a32` and [`43aa69ad3`](https://github.com/ccusage/ccusage/commit/43aa69ad32d636eeb7271b9a23b346b029193803), we cut memory and scheduling overhead across the readers and fixed three more Claude accounting bugs.
+
+### The final numbers for 20.1.5 {#the-final-numbers-for-20-1-5}
+
+We ran the published runner one last time on a Blacksmith VM with 32 AMD EPYC vCPUs and about 124 GiB of RAM, comparing v20.1.4 with [`43aa69ad3`](https://github.com/ccusage/ccusage/commit/43aa69ad32d636eeb7271b9a23b346b029193803) and a byte-identical control copy across all ten commands.
+
+On the 16 GB generated fixture, the combined `daily` report went from 1,350 to 987 ms (**27% less time**) and from 940 to 658 MiB (**30% less peak memory**). The control copy took 978 ms, and `43aa69ad3` beat v20.1.4 in all twelve rounds. The same was true of the other nine commands. The static Linux executable went from 7,453,864 to 8,722,184 bytes.
+
+| Command            | Elapsed: v20.1.4 → `43aa69ad3` | Control copy | Peak RSS: v20.1.4 → `43aa69ad3` |
+| ------------------ | -----------------------------: | -----------: | ------------------------------: |
+| `daily`            |                 1,350 → 987 ms |       978 ms |                   940 → 658 MiB |
+| `claude daily`     |                   601 → 439 ms |       439 ms |                   512 → 260 MiB |
+| `claude weekly`    |                   839 → 438 ms |       435 ms |                 1,012 → 260 MiB |
+| `claude monthly`   |                   838 → 434 ms |       435 ms |                 1,011 → 260 MiB |
+| `claude session`   |                   918 → 528 ms |       527 ms |                 1,058 → 274 MiB |
+| `claude blocks`    |                 1,115 → 569 ms |       571 ms |                 1,100 → 448 MiB |
+| `codex daily`      |                   979 → 742 ms |       736 ms |                   516 → 414 MiB |
+| `codex session`    |                 1,128 → 810 ms |       807 ms |                   555 → 431 MiB |
+| `opencode daily`   |                    113 → 28 ms |        28 ms |                     30 → 29 MiB |
+| `opencode session` |                    117 → 29 ms |        29 ms |                     31 → 29 MiB |
+
+All [360 final measurements](/blog/release-final.csv) have matching output hashes for each command. The generated logs don’t contain the cases the Claude billing fixes change, which is why both builds print the same reports.
+
+### Some past costs will change
+
+If you have used GPT-5.6 or Claude Sonnet 5.5, older days can show a different cost after you update. We used to price those models at today’s rate, whatever the date. Now each request gets the price that applied on its day ([#2889](https://github.com/ccusage/ccusage/pull/2889)).
+
+Take 100,000 input and 100,000 output tokens of `gpt-5.6-luna`. OpenAI cut its price on 30 July, so the same usage costs $0.70 on 27 July and $0.14 on 31 July. The token counts stay the same.
+
+### Cutting peak memory in Claude and session reports
+
+Large Claude reports held too many copies of the same data. `claude daily` kept each file's parsed rows and allocated a second full copy for deduplication. Passing references to the original batches cut peak memory without changing the output ([#2955](https://github.com/ccusage/ccusage/pull/2955)), and moving `claude session` and combined `session` onto the same compact reader brought even bigger drops ([#2959](https://github.com/ccusage/ccusage/pull/2959), [#2960](https://github.com/ccusage/ccusage/pull/2960)).
+
+A Claude response also writes a run of identical usage records, one per content block. Storing the first full record with a repeat count cut peak memory further ([#2956](https://github.com/ccusage/ccusage/pull/2956)), and indexing each stored record once saved time hashing repeats ([#2958](https://github.com/ccusage/ccusage/pull/2958)). That check adds work when nothing repeats: on 40,000 small files totaling 603 MB, `claude daily` rose by 1.59 ms, from 172.94 to 174.53 ms.
+
+Each row isolates one PR on a 32-vCPU Blacksmith AMD EPYC VM running Ubuntu 24.04.
+
+| PR                                                    | Command and input                               |                Elapsed |              Peak RSS |
+| ----------------------------------------------------- | ----------------------------------------------- | ---------------------: | --------------------: |
+| [#2955](https://github.com/ccusage/ccusage/pull/2955) | `claude daily`, 11.10 GB (10,723 files)         |     519.13 → 486.59 ms |   453.03 → 376.50 MiB |
+| [#2956](https://github.com/ccusage/ccusage/pull/2956) | `claude daily`, 11.10 GB with repeated blocks   |     485.51 → 459.98 ms |   376.62 → 261.25 MiB |
+| [#2958](https://github.com/ccusage/ccusage/pull/2958) | `claude daily`, 11.10 GB with repeated blocks   |     462.97 → 433.02 ms |   259.50 → 257.00 MiB |
+| [#2959](https://github.com/ccusage/ccusage/pull/2959) | `claude session`, 11.10 GB with repeated blocks |     552.37 → 451.81 ms |   448.83 → 279.38 MiB |
+| [#2960](https://github.com/ccusage/ccusage/pull/2960) | `session`, 16.33 GB (four agents)               | 1,393.95 → 1,212.92 ms | 1,333.40 → 657.33 MiB |
+
+### Less waiting and one fewer copy
+
+On 40,000 small Claude files totaling 603 MB, waking a reader for every new file caused 40,186 voluntary context switches, roughly one per file. Waking a reader only when all readers are idle or the queue builds up dropped that to 1,909 switches and cut `claude daily` from **167.44 to 102.72 ms** on 32 vCPUs ([#2961](https://github.com/ccusage/ccusage/pull/2961)). On 8 vCPUs the gain was tiny, 74.16 to 72.14 ms.
+
+In a combined report on 32 vCPUs, Claude could fill every core while Codex was still decompressing zstd rollouts, leaving both pools fighting for the same CPUs. On machines with 24 or more CPUs, Claude now leaves room for Codex at the start. That cut 16.33 GB four-agent `daily` from **1,065.01 to 976.74 ms** on 32 vCPUs, at a cost of roughly 50 MiB more peak memory, 629.90 to 679.97 MiB ([#2967](https://github.com/ccusage/ccusage/pull/2967)).
+
+Three narrower changes helped specific workloads on the same 32-vCPU VM. Keeping small, clean compressed Codex forks in memory after probing their parent avoids decompressing the same zstd frame twice, cutting `codex daily` from 43.04 to 38.04 ms on 160 mixed forks ([#2963](https://github.com/ccusage/ccusage/pull/2963)). Raising OpenCode's SQLite reader cap from 6 to 12 cut `opencode daily` on the 291 MiB database from 42.2 to 30.8 ms ([#2970](https://github.com/ccusage/ccusage/pull/2970)). Moving already-built JSON rows instead of cloning them inside `json!` cut 16.33 GB four-agent `session` from 1,170 / 1,171 ms across two baseline builds to 1,140 ms ([#2974](https://github.com/ccusage/ccusage/pull/2974)).
+
+### When a gateway gives every response the same message ID
+
+Three more Claude accounting bugs landed before the release.
+
+Copying a Claude sidechain replay into a second session could turn one $1.50 charge into $5. When the parent replaced the first replay during the scan, we lost the link to the copy in the second transcript. Tracing session and request links from the parents first counts that copy once ([#2965](https://github.com/ccusage/ccusage/pull/2965)).
+
+The order of the lines could also make a charge disappear. In a two-session example with 105 paid tokens ($0.00085) in one session and 150 tokens ($0) without a request ID in another, ccusage reported 150 tokens and $0 in 8 of 120 line orders, because a parent absorbed a record that belonged to another request. With each parent line written three times it was 13. Now a parent claims every replay in its session at once and absorbs at most one record without a request ID in its own session ([#2969](https://github.com/ccusage/ccusage/pull/2969)).
+
+The third bug hit gateways that give every Claude response the same message ID ([#1635](https://github.com/ccusage/ccusage/issues/1635)). We simulated 400 days of transcripts across two seeds where the true total was known beforehand.
+
+| Simulated transcripts (400 days × 2 seeds) | Before | After [#2972](https://github.com/ccusage/ccusage/pull/2972) |
+| ------------------------------------------ | -----: | ----------------------------------------------------------: |
+| Normal API logs                            |  exact |                                                       exact |
+| Request IDs missing                        |  exact |                                                       exact |
+| One message ID for everything              | −38.8% |                                                       exact |
+| One message ID, distinct request IDs       | −39.0% |                                                       exact |
+
+That **39%** figure comes from a simulation and depends on how many subagent calls it generates. It is not an estimate for real users. What it exposed was real: behind those gateways, ccusage dropped genuine subagent calls.
+
+`/btw` side questions replay the parent conversation in a sidechain, often with new request IDs ([#913](https://github.com/ccusage/ccusage/issues/913)), so ccusage matched copies by message ID and session alone. That holds only while one message ID belongs to one response. Once a gateway stamps one ID on every response, every subagent call in that session looks like a copy of a main-thread row and disappears. Matching row by row also meant missing lines could make totals depend on read order.
+
+[The fix](https://github.com/ccusage/ccusage/pull/2972) tightens the rule. A message ID counts as reused when its parent rows have different request IDs, or different input or cache counts while a parent lacks a request ID. Parents with neither a request ID nor any tokens are ignored. For reused IDs, sharing a session is no longer enough. A sidechain row with a different request ID is a copy only if its input and cache counts also match, or its timestamp when it has no input counts. Linked copies are grouped before anything is counted: any group tied to a parent is dropped, and otherwise its fullest row counts once. A parent without a request ID now joins a request only through a replay with the same session, timestamp and counts.
+
+Normal logs run at the same speed, while 131,072 synthetic rows reusing one ID without request IDs took 69.7 ms instead of 37.9 ms on 32 vCPUs because ccusage now compares and counts those subagent calls.
+
+Four limits remain:
+
+- If a gateway reuses message IDs and rewrites both the request ID and the input or cache counts in copies, those copies are charged again.
+- Two separate calls with the same reused ID, session and identical input and cache counts are counted once, such as starting an agent twice with the same prompt.
+- Reuse is detected from parent rows. If no parent rows with that ID remain, or only one response does, subagent calls can still be missed.
+- Copies with different recorded costs for the same token counts can still give an order-dependent cost.
 
 ## The 20× speed-up we threw away {#the-20×-speed-up-i-threw-away}
 
@@ -246,7 +333,7 @@ The [Copilot reader](https://github.com/ccusage/ccusage/pull/2868) kept every de
 
 On one generated file with 96,000 records, that took peak memory from 276 MiB to 57 MiB. These are measurements from the individual PR. The same principle helped with full JSON documents in other readers, where each reader can have both the file and its decoded messages in memory. On many-core machines, [starting fewer readers](https://github.com/ccusage/ccusage/pull/2937) sometimes made the whole job finish sooner.
 
-The largest percentage drop in elapsed time was for `opencode daily`. It took 64% less time. For its [SQLite database](https://github.com/ccusage/ccusage/pull/2774), readers can reuse prepared statements, work through bounded ranges of rows and hand them back in order. The [buffer reuse work](https://github.com/ccusage/ccusage/pull/2940) for older OpenCode installations applies to individual JSON files. It can't explain the SQLite result.
+In the first comparison (`c20dc43dd` against v20.1.4), the largest percentage drop in elapsed time was for `opencode daily`, which took 64% less time before [raising the reader cap](#less-waiting-and-one-fewer-copy) cut it further. For its [SQLite database](https://github.com/ccusage/ccusage/pull/2774), readers can reuse prepared statements, work through bounded ranges of rows and hand them back in order. The [buffer reuse work](https://github.com/ccusage/ccusage/pull/2940) for older OpenCode installations applies to individual JSON files. It can't explain the SQLite result.
 
 ## How to repeat the Linux run
 
@@ -287,6 +374,17 @@ nix build --out-link corrected 'github:ccusage/ccusage/9ab770a328c905ee45a2c1419
 
 :::
 
+::: details 3. Run the same commands on the final pre-release build
+
+From the same directory, build `43aa69ad3` and run the same script against the `release` binary and `fixtures`.
+
+```sh
+nix build --out-link final 'github:ccusage/ccusage/43aa69ad32d636eeb7271b9a23b346b029193803#ccusage-static-telemetry' &&
+  python3 -I compare-reports.py "$PWD/fixtures" "$PWD/release/bin/ccusage" "$PWD/final/bin/ccusage" > final.csv
+```
+
+:::
+
 ::: details Optional control for the smaller Codex history
 
 For the smaller Codex run, download <a href="/blog/codex-input.py" download>the generator</a> and <a href="/blog/compare-codex.py" download>the timing script</a> into the same directory. The script compiles the small C launcher with `cc`. These commands fetch the published Linux x64 package once and generate another 214 MB of data. Neither step is timed. The commands stop before extraction if the downloaded archive has the wrong checksum.
@@ -311,7 +409,7 @@ We repeated both Linux benchmarks on another 32-vCPU VM. The combined `daily` re
 
 ### Notes on the Mac runs
 
-Both Macs ran macOS 27.2.1 on mains power. We used the published arm64 executable for v20.1.4 and [the arm64 CI build](https://github.com/ccusage/ccusage/actions/runs/52049498307/job/160937037098) for the newer commit. They both print `20.1.4`, so we kept the build identifiers. The release includes telemetry, which we disabled. The CI build omits it.
+Both Macs ran macOS 27.2.1 on mains power. We used the published arm64 executable for v20.1.4 and [the arm64 CI build](https://github.com/ccusage/ccusage/actions/runs/52049498307/job/160937037098) for `c20dc43dd` (and [the `9ab770a32` arm64 build](https://github.com/ccusage/ccusage/actions/runs/52075618126) after the first Claude fix). They both print `20.1.4`, so we kept the build identifiers. The release includes telemetry, which we disabled. The CI build omits it.
 
 We alternated which build went first, with two warm-ups and 12 measured pairs per machine. Each run started a fresh process in UTC and used the same offline command and local files on that Mac. The M5 Max reported nominal thermal conditions during the comparison. The Mac figures are ratios only. The public downloads contain only measurements on generated Linux data.
 
