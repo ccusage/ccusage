@@ -25,21 +25,21 @@ fn undecoded(detail: &'static str) -> impl FnOnce(&'static str) -> UnitError {
     move |_| UnitError::new(SkipKind::InvalidData, detail)
 }
 
-pub(crate) fn parse_sqlite_file(
+pub(crate) fn parse_database(
+    connection: &sqlite::Connection,
     path: &Path,
     diagnostics: &Diagnostics,
 ) -> DatabaseResult<ParsedDatabase> {
-    let connection = ccusage_adapter_common::sqlite::open_read_only(path)?;
     connection
         .execute("BEGIN DEFERRED TRANSACTION")
         .map_err(sqlite_failure)?;
-    if database_snapshot_is_empty(&connection)? {
+    if database_snapshot_is_empty(connection)? {
         return Ok(ParsedDatabase::EmptySnapshot);
     }
     // NOTE(2026-08-31, #1677): Antigravity stores GeneratorMetadata in gen_metadata and can also store CortexStepMetadata in steps. The optional trajectory_metadata_blob supplies a fallback timestamp for undated usage.
-    if !table_exists(&connection, "gen_metadata")? {
-        if table_exists(&connection, "steps")?
-            || table_exists(&connection, "trajectory_metadata_blob")?
+    if !table_exists(connection, "gen_metadata")? {
+        if table_exists(connection, "steps")?
+            || table_exists(connection, "trajectory_metadata_blob")?
         {
             return Err(UnitError::unsupported_schema());
         }
@@ -50,9 +50,9 @@ pub(crate) fn parse_sqlite_file(
         .and_then(|stem| stem.to_str())
         .unwrap_or("unknown")
         .to_string();
-    let trajectory_timestamp = read_trajectory_timestamp(&connection)?;
-    let generation_rows = read_generation_rows(&connection)?;
-    let step_rows = read_step_rows(&connection)?;
+    let trajectory_timestamp = read_trajectory_timestamp(connection)?;
+    let generation_rows = read_generation_rows(connection)?;
+    let step_rows = read_step_rows(connection)?;
     let generation_model = generation_rows
         .iter()
         .rev()

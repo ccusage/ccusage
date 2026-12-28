@@ -340,12 +340,15 @@ fn deduplicates_response_ids_across_databases() {
         Some(OsString::from(override_value)),
     )])
     .run(|| {
-        let entries = load_entries(&shared(true), &PricingMap::load_embedded()).unwrap();
+        for single_thread in [true, false] {
+            let entries =
+                load_entries(&shared(single_thread), &PricingMap::load_embedded()).unwrap();
 
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].message_id.as_deref(), Some("shared-response"));
-        assert_eq!(entries[0].usage.input_tokens, 200);
-        assert_eq!(entries[0].usage.output_tokens, 350);
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].message_id.as_deref(), Some("shared-response"));
+            assert_eq!(entries[0].usage.input_tokens, 200);
+            assert_eq!(entries[0].usage.output_tokens, 350);
+        }
     })
 }
 
@@ -1296,9 +1299,15 @@ fn returns_empty_report_when_only_zero_byte_databases_exist() {
     let fixture = Fixture::new();
     let database = fixture.write_file("conversations/empty.db", "");
 
+    let parsed = read_databases(
+        &[&database],
+        true,
+        &Diagnostics::new("antigravity"),
+        |connection, path, diagnostics| parse_database(connection, path, diagnostics),
+    );
     assert!(matches!(
-        parse_sqlite_file(&database, &Diagnostics::new("antigravity")).unwrap(),
-        ParsedDatabase::EmptySnapshot
+        parsed.as_slice(),
+        [Some(ParsedDatabase::EmptySnapshot)]
     ));
 
     let entries = load_from_fixture(&fixture, true);

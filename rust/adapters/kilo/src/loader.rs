@@ -43,7 +43,7 @@ fn load_entries_from_databases(
                 .prepare("SELECT id, session_id, data FROM message")
                 .map_err(|error| UnitError::sqlite(SqliteStage::Setup, error.code))
         },
-        |statement, db_path, row_number| {
+        |statement, db_path, row_number, diagnostics| {
             let row = statement
                 .read::<String, _>(0)
                 .and_then(|row_id| {
@@ -64,7 +64,7 @@ fn load_entries_from_databases(
                 db_path,
                 row_number,
                 None,
-                cx.diagnostics,
+                diagnostics,
                 Some(|value| {
                     value.get("role").and_then(serde_json::Value::as_str) == Some("assistant")
                         && value.get("tokens").is_some()

@@ -343,9 +343,23 @@ where
     E: Into<UnitError>,
     F: Fn(&U) -> Result<T, E> + Sync,
 {
-    read_batch(units, single_thread, diagnostics, |_: &mut (), unit| {
-        read(unit)
-    })
+    let readers = ReadWorkers::for_items(single_thread, || units.len());
+    read_typed_units_with(units, readers, diagnostics, read)
+}
+
+pub(crate) fn read_typed_units_with<U, T, E, F>(
+    units: &[U],
+    readers: Option<ReadWorkers>,
+    diagnostics: &Diagnostics,
+    read: F,
+) -> Vec<Option<T>>
+where
+    U: AsRef<Path> + Sync,
+    T: Send,
+    E: Into<UnitError>,
+    F: Fn(&U) -> Result<T, E> + Sync,
+{
+    read_batch(units, readers, diagnostics, |_: &mut (), unit| read(unit))
 }
 
 pub fn read_documents<U, T, I>(
@@ -358,7 +372,8 @@ where
     U: AsRef<Path> + Sync,
     I: IntoIterator<Item = T> + Send,
 {
-    read_batch(units, single_thread, diagnostics, read)
+    let readers = ReadWorkers::for_items(single_thread, || units.len());
+    read_batch(units, readers, diagnostics, read)
         .into_iter()
         .flatten()
         .flatten()
@@ -367,7 +382,7 @@ where
 
 fn read_batch<U, T, S, E>(
     units: &[U],
-    single_thread: bool,
+    readers: Option<ReadWorkers>,
     diagnostics: &Diagnostics,
     read: impl Fn(&mut S, &U) -> Result<T, E> + Sync,
 ) -> Vec<Option<T>>
@@ -379,7 +394,7 @@ where
 {
     map_parallel_with(
         units,
-        ReadWorkers::for_items(single_thread, || units.len()),
+        readers,
         Split::BySize(U::as_ref),
         |state, unit| match read(state, unit) {
             Ok(value) => Some(value),

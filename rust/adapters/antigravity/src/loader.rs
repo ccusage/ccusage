@@ -1,38 +1,44 @@
 use std::collections::HashMap;
 
-use ccusage_adapter_common::source::LoadContext;
+use ccusage_adapter_common::{source::LoadContext, sqlite::read_databases};
 
 use crate::{LoadedEntry, Result};
 
 use super::{
     parser::{
-        AntigravityUsageEvent, ParsedDatabase, event_to_loaded, merge_usage_event,
-        parse_sqlite_file,
+        AntigravityUsageEvent, ParsedDatabase, event_to_loaded, merge_usage_event, parse_database,
     },
     paths::conversation_db_paths,
 };
 
 pub(crate) fn load_entries_for_context(cx: &LoadContext<'_>) -> Result<Vec<LoadedEntry>> {
     let pricing = cx.pricing.table(cx.shared.mode);
+    let databases = conversation_db_paths(cx.diagnostics, cx.shared.debug)?;
+    let parsed = read_databases(
+        &databases,
+        cx.shared.single_thread,
+        cx.diagnostics,
+        |connection, path, diagnostics| parse_database(connection, path, diagnostics),
+    );
     let mut events = Vec::new();
-    for database_path in conversation_db_paths(cx.diagnostics, cx.shared.debug)? {
-        match parse_sqlite_file(&database_path, cx.diagnostics) {
-            Ok(ParsedDatabase::Events(parsed)) => events.extend(parsed),
-            Ok(ParsedDatabase::EmptySnapshot) => cx.diagnostics.debug_note(
-                &database_path,
+    for (database_path, parsed) in databases.iter().zip(parsed) {
+        match parsed {
+            Some(ParsedDatabase::Events(parsed)) => events.extend(parsed),
+            Some(ParsedDatabase::EmptySnapshot) => cx.diagnostics.debug_note(
+                database_path,
                 format!(
                     "Skipping uninitialized Antigravity database '{}': empty SQLite snapshot",
                     database_path.display()
                 ),
             ),
-            Ok(ParsedDatabase::NoGenerationTable) => cx.diagnostics.debug_note(
-                &database_path,
+            Some(ParsedDatabase::NoGenerationTable) => cx.diagnostics.debug_note(
+                database_path,
                 format!(
                     "Skipping Antigravity database '{}': no gen_metadata table",
                     database_path.display()
                 ),
             ),
-            Err(error) => error.record(&database_path, cx.diagnostics),
+            None => {}
         }
     }
     let mut events = deduplicate_events(events);

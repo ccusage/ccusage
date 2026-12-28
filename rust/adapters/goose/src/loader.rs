@@ -56,7 +56,7 @@ fn load_entries_from_dbs(
                 .prepare(GOOSE_SESSION_QUERY)
                 .map_err(|error| UnitError::sqlite(SqliteStage::Setup, error.code))
         },
-        |statement, _, _| {
+        |statement, _, _, _| {
             row_to_entry(statement, tz, pricing)
                 .map_err(|rejection| UnitError::new(rejection.kind(), rejection.detail()))
         },
