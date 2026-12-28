@@ -6,16 +6,18 @@ use crate::{
     output::ReportJson, types::ReportRow,
 };
 use ccusage_adapter_common::rows::RowUsage;
+use ccusage_core::report_with_totals;
 
 pub(crate) fn report_json_with_agents(
     rows: &[ReportRow],
     kind: AgentReportKind,
     include_agents: bool,
 ) -> Value {
-    json!({
-        rows_key(kind): rows.iter().map(|row| row_json(row, include_agents)).collect::<Vec<_>>(),
-        "totals": totals_json(rows),
-    })
+    let rows_json = rows
+        .iter()
+        .map(|row| row_json(row, include_agents))
+        .collect();
+    report_with_totals(rows_key(kind), Value::Array(rows_json), totals_json(rows))
 }
 
 pub(crate) fn sections_report_json(

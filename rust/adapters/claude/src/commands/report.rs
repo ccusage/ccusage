@@ -4,11 +4,11 @@ use ccusage_core::{
     cli::{
         AgentReportKind, BlocksArgs, ClaudeReport, DailyArgs, SessionArgs, SharedArgs, SortOrder,
     },
-    json_output, print_usage_table, sort_report_rows,
+    json_output, print_usage_table, report_with_totals, sort_report_rows,
     summary::{Bucket, summarize_bucket, summarize_by_day},
     summary_period, totals_json,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::{
     blocks::{
@@ -49,16 +49,15 @@ fn run_daily(args: DailyArgs, project: Option<&str>) -> Result<()> {
 
     if let Some(json) = json_output(&shared) {
         if args.instances && rows.iter().any(|row| row.project.is_some()) {
-            let output = json!({
-                "projects": group_project_output(&rows),
-                "totals": totals_json(&rows),
-            });
+            let output =
+                report_with_totals("projects", group_project_output(&rows), totals_json(&rows));
             json.print(output)?;
         } else {
-            let output = json!({
-                "daily": rows.iter().map(summary_json).collect::<Vec<_>>(),
-                "totals": totals_json(&rows),
-            });
+            let output = report_with_totals(
+                "daily",
+                Value::Array(rows.iter().map(summary_json).collect()),
+                totals_json(&rows),
+            );
             json.print(output)?;
         }
         return Ok(());
@@ -112,10 +111,11 @@ fn run_bucket(shared: SharedArgs, bucket: Bucket, project: Option<&str>) -> Resu
             Bucket::Monthly => "monthly",
             Bucket::Weekly(_) => "weekly",
         };
-        let output = json!({
-            key: buckets.iter().map(summary_json).collect::<Vec<_>>(),
-            "totals": totals_json(&buckets),
-        });
+        let output = report_with_totals(
+            key,
+            Value::Array(buckets.iter().map(summary_json).collect()),
+            totals_json(&buckets),
+        );
         json.print(output)?;
         return Ok(());
     }
@@ -150,10 +150,11 @@ fn run_session(args: SessionArgs, project: Option<&str>) -> Result<()> {
     );
 
     if let Some(json) = json_output(&shared) {
-        let output = json!({
-            "sessions": rows.iter().map(session_summary_json).collect::<Vec<_>>(),
-            "totals": totals_json(&rows),
-        });
+        let output = report_with_totals(
+            "sessions",
+            Value::Array(rows.iter().map(session_summary_json).collect()),
+            totals_json(&rows),
+        );
         json.print(output)?;
         return Ok(());
     }
@@ -202,22 +203,29 @@ fn run_session_id(id: &str, shared: &SharedArgs) -> Result<()> {
                 run.reverse();
             }
         }
-        let output = json!({
+        let mut output = json!({
             "sessionId": id,
             "totalCost": summary.total_cost,
             "totalTokens": summary.total_tokens(),
             "modelsUsed": summary.models_used,
             "modelBreakdowns": summary.model_breakdowns,
-            "entries": session_entries.iter().map(|entry| json!({
-                "timestamp": entry.source_timestamp,
-                "inputTokens": entry.usage.input_tokens,
-                "outputTokens": entry.usage.output_tokens,
-                "cacheCreationTokens": entry.usage.cache_creation_input_tokens,
-                "cacheReadTokens": entry.usage.cache_read_input_tokens,
-                "model": entry.original_model.as_deref().unwrap_or("unknown"),
-                "costUSD": entry.recorded_cost.unwrap_or(0.0),
-            })).collect::<Vec<_>>(),
         });
+        output["entries"] = Value::Array(
+            session_entries
+                .iter()
+                .map(|entry| {
+                    json!({
+                        "timestamp": entry.source_timestamp,
+                        "inputTokens": entry.usage.input_tokens,
+                        "outputTokens": entry.usage.output_tokens,
+                        "cacheCreationTokens": entry.usage.cache_creation_input_tokens,
+                        "cacheReadTokens": entry.usage.cache_read_input_tokens,
+                        "model": entry.original_model.as_deref().unwrap_or("unknown"),
+                        "costUSD": entry.recorded_cost.unwrap_or(0.0),
+                    })
+                })
+                .collect(),
+        );
         json.print(output)?;
         return Ok(());
     }
@@ -265,9 +273,13 @@ fn run_blocks(args: BlocksArgs, project: Option<&str>) -> Result<()> {
         .unwrap_or(ccusage_core::cli::TokenLimit::Max)
         .resolve(max_tokens);
     if let Some(json) = json_output(&shared) {
-        let output = json!({
-            "blocks": blocks.iter().map(|block| block_json(block, args.token_limit.and(token_limit), now)).collect::<Vec<_>>(),
-        });
+        let mut output = json!({});
+        output["blocks"] = Value::Array(
+            blocks
+                .iter()
+                .map(|block| block_json(block, args.token_limit.and(token_limit), now))
+                .collect(),
+        );
         json.print(output)?;
         return Ok(());
     }

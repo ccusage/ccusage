@@ -7,7 +7,7 @@ pub use format::{format_currency, format_models_multiline, format_number, saniti
 pub use json::{
     JsonOutput, PreparedJson, ReportJson, agent_summary_json, attach_estimated_models,
     attach_unpriced_models, json_float, json_output, json_value_u64, non_empty_json_string,
-    summary_period, totals_json,
+    report_with_totals, summary_period, totals_json,
 };
 pub(crate) use json::{estimated_models, unpriced_models};
 pub use table::{
