@@ -1,10 +1,9 @@
-use ccusage_core::cost::PriceTable;
 use std::sync::Arc;
 
 use jiff::tz::TimeZone as JiffTimeZone;
 
 use super::{
-    parser::{DroidEntry, load_settings_file, price_droid},
+    parser::{DroidEntry, DroidPrices, load_settings_file},
     paths::discover_settings_files,
 };
 use ccusage_adapter_common::{Split, dedupe::dedupe_last_wins, map_parallel, source::LoadContext};
@@ -12,7 +11,7 @@ use ccusage_adapter_common::{Split, dedupe::dedupe_last_wins, map_parallel, sour
 use crate::{LoadedEntry, Result, date_at};
 
 pub(crate) fn load_entries_with_context(cx: &LoadContext<'_>) -> Result<Vec<LoadedEntry>> {
-    let pricing = cx.pricing.table(cx.shared.mode);
+    let mut prices = DroidPrices::new(cx.pricing.table(cx.shared.mode));
     let tz = cx.window.timezone();
     let mut files = discover_settings_files(cx.diagnostics)?;
     files.sort();
@@ -31,12 +30,16 @@ pub(crate) fn load_entries_with_context(cx: &LoadContext<'_>) -> Result<Vec<Load
     Ok(dedupe_last_wins(parsed, |entry| &entry.session_id)
         .into_iter()
         .rev()
-        .map(|entry| to_loaded_entry(entry, tz, pricing))
+        .map(|entry| to_loaded_entry(entry, tz, &mut prices))
         .collect())
 }
 
-fn to_loaded_entry(entry: DroidEntry, tz: &JiffTimeZone, pricing: PriceTable<'_>) -> LoadedEntry {
-    let (cost, missing_pricing_model, estimated_pricing) = price_droid(&entry, pricing);
+fn to_loaded_entry(
+    entry: DroidEntry,
+    tz: &JiffTimeZone,
+    prices: &mut DroidPrices<'_>,
+) -> LoadedEntry {
+    let (cost, missing_pricing_model, estimated_pricing) = prices.price(&entry);
     LoadedEntry {
         date: date_at(entry.timestamp, tz),
         timestamp: entry.timestamp,
@@ -133,7 +136,8 @@ mod tests {
         let parsed = load_settings_file(&fixture.path("session.settings.json"))
             .unwrap()
             .unwrap();
-        let entry = to_loaded_entry(parsed, &JiffTimeZone::UTC, PriceTable::Calculate(&pricing));
+        let mut prices = DroidPrices::new(ccusage_core::cost::PriceTable::Calculate(&pricing));
+        let entry = to_loaded_entry(parsed, &JiffTimeZone::UTC, &mut prices);
 
         assert_eq!(entry.usage.output_tokens, 0);
         assert_eq!(entry.extra_total_tokens, 456);
