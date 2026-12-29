@@ -1,6 +1,6 @@
 {
 	"name": "ccusage-monorepo",
-	"version": "20.1.6",
+	"version": "20.1.7",
 	"private": true,
 	"workspaces": [
 		"apps/*",
