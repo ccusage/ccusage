@@ -176,7 +176,7 @@ fn run_session_id(id: &str, shared: &SharedArgs) -> Result<()> {
         entry.recorded_session_id.as_deref() == Some(id) || entry.session_id.as_ref() == id
     });
     let mut session_entries = entries.iter().collect::<Vec<_>>();
-    session_entries.sort_by_key(|entry| entry.timestamp);
+    ccusage_core::sort::by_timestamp(&mut session_entries, |entry| entry.timestamp);
 
     if session_entries.is_empty() {
         if let Some(json) = json_output(shared) {
