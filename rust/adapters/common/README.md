@@ -157,8 +157,8 @@ why the checks matter.
 One empty WAL observation anywhere between matching version samples
 suffices for this theorem. The version comparison at the start of
 `Database::read` and the extra WAL checks catch changes early. The file
-sample after the directory observation in `Database::find` establishes
-the initial version for a recent database.
+sample after the directory observation in `Database::find` confirms that
+the open file still matches the version recorded before that observation.
 
 ## Build layer
 
