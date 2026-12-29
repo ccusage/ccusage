@@ -1,0 +1,30 @@
+---
+source: crates/ccusage/tests/golden/mod.rs
+description: COLUMNS=200 ccusage antigravity session --offline
+---
+exit: 0
+--- stdout ---
+┌────────────────┬───────────────────────────┬───────────┬───────────┬───────────────┬─────────────┬───────────────┬─────────────┬───────────────┐
+│ Session        │ Models                    │     Input │    Output │  Cache Create │  Cache Read │  Total Tokens │  Cost (USD) │ Last Activity │
+├────────────────┼───────────────────────────┼───────────┼───────────┼───────────────┼─────────────┼───────────────┼─────────────┼───────────────┤
+│ session-gemini │ - gemini-4-hydrogen-r     │     8,000 │     1,600 │             0 │       2,400 │        12,000 │       $0.04 │ 2026-12-06    │
+│                │ - gemini-4-hydrogen-tier… │           │           │               │             │               │             │               │
+│                │ - gemini-4-hydrogen-tier… │           │           │               │             │               │             │               │
+│                │ - gemini-4-neon-c         │           │           │               │             │               │             │               │
+│                │ - gemini-flash-worker-agy │           │           │               │             │               │             │               │
+│                │ - gemini-neon             │           │           │               │             │               │             │               │
+│                │ - gemini-pro-orchestrato… │           │           │               │             │               │             │               │
+│                │ - model_placeholder_m533  │           │           │               │             │               │             │               │
+├────────────────┼───────────────────────────┼───────────┼───────────┼───────────────┼─────────────┼───────────────┼─────────────┼───────────────┤
+│ Total          │                           │     8,000 │     1,600 │             0 │       2,400 │        12,000 │       $0.04 │               │
+└────────────────┴───────────────────────────┴───────────┴───────────┴───────────────┴─────────────┴───────────────┴─────────────┴───────────────┘
+
+--- stderr ---
+INFO  Estimated pricing for gemini-4-hydrogen-r: no listed rate covers this usage as logged; cost uses the closest listing.
+INFO  Estimated pricing for gemini-4-hydrogen-tiered-high: no listed rate covers this usage as logged; cost uses the closest listing.
+INFO  Estimated pricing for gemini-4-hydrogen-tiered-xhigh: no listed rate covers this usage as logged; cost uses the closest listing.
+INFO  Estimated pricing for gemini-4-neon-c: no listed rate covers this usage as logged; cost uses the closest listing.
+INFO  Estimated pricing for gemini-flash-worker-agy: no listed rate covers this usage as logged; cost uses the closest listing.
+INFO  Estimated pricing for gemini-neon: no listed rate covers this usage as logged; cost uses the closest listing.
+INFO  Estimated pricing for gemini-pro-orchestrator-neon: no listed rate covers this usage as logged; cost uses the closest listing.
+INFO  Estimated pricing for model_placeholder_m533: no listed rate covers this usage as logged; cost uses the closest listing.

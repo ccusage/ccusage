@@ -1,3 +1,5 @@
+mod estimate;
+
 use ccusage_adapter_common::billing::{host_provider, price_entry_for_provider};
 use ccusage_core::cost::PriceTable;
 use ccusage_core::{
@@ -102,6 +104,7 @@ pub(super) fn normalize_antigravity_model(raw: &str) -> Option<String> {
         "model_placeholder_m417" | "model_placeholder_m418" | "model_placeholder_m419" => {
             "gemini-4-argon"
         }
+        "model_placeholder_m533" => base,
         "model_placeholder_m402" => "claude-opus-5-5",
         "model_placeholder_m50" => "gemini-3.1-flash-lite",
         "model_placeholder_m26" => "claude-opus-4-6",
@@ -200,13 +203,7 @@ pub(super) fn price_antigravity(
 fn fallback_base_ids(model: &str) -> impl Iterator<Item = &str> {
     // NOTE(2026-11-20, #2236): The resolver treats `-thinking` as price-neutral only for the families in `FAMILY_PRICE_NEUTRAL_SUFFIX_WORDS` (`ccusage-core`). A `gpt-…` or passed-through id keeps the suffix, so its base id needs a fallback.
     let thinking = model.strip_suffix("-thinking");
-    // NOTE(2026-12-14, #2680): Antigravity logs exactly `gemini-4-hydrogen-tiered-high` and `gemini-4-hydrogen-tiered-xhigh`, and no provider or catalogue prices a `tiered` id. The base model's rate is only an estimate, so it covers just these two ids; any other tiered id, including one ending in a price-neutral word such as `latest`, reports missing pricing.
-    let tiered = matches!(
-        model,
-        "gemini-4-hydrogen-tiered-high" | "gemini-4-hydrogen-tiered-xhigh"
-    )
-    .then_some("gemini-4-hydrogen");
-    thinking.into_iter().chain(tiered)
+    thinking.into_iter().chain(estimate::gemini_base(model))
 }
 
 const GEMINI_FLASH_EFFORT_FAMILIES: [&str; 4] = [
