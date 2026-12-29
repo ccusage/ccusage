@@ -199,8 +199,8 @@ catalogs:
       specifier: 3.0.11
       version: 3.0.11
     hono:
-      specifier: ^5.0.5
-      version: 5.0.5
+      specifier: ^5.0.6
+      version: 5.0.6
     svelte:
       specifier: ^5.63.0
       version: 5.63.0
@@ -305,13 +305,13 @@ importers:
         version: 26.6.12
       '@void/svelte':
         specifier: catalog:telemetry
-        version: 1.21.1(svelte@5.63.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(void@1.21.1(@types/node@26.6.12)(@types/react@19.3.4)(arktype@3.0.11)(hono@5.0.5)(kysely@0.29.9)(svelte@5.63.0)(valibot@1.5.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(vue@3.5.48)(workerd@1.20261217.1)(zod@4.6.7))
+        version: 1.21.1(svelte@5.63.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(void@1.21.1(@types/node@26.6.12)(@types/react@19.3.4)(arktype@3.0.11)(hono@5.0.6)(kysely@0.29.9)(svelte@5.63.0)(valibot@1.5.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(vue@3.5.48)(workerd@1.20261217.1)(zod@4.6.7))
       arktype:
         specifier: catalog:telemetry
         version: 3.0.11
       hono:
         specifier: catalog:telemetry
-        version: 5.0.5
+        version: 5.0.6
       svelte:
         specifier: catalog:telemetry
         version: 5.63.0
@@ -323,7 +323,7 @@ importers:
         version: 5.1.2(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
       void:
         specifier: catalog:telemetry
-        version: 1.21.1(@types/node@26.6.12)(@types/react@19.3.4)(arktype@3.0.11)(hono@5.0.5)(kysely@0.29.9)(svelte@5.63.0)(valibot@1.5.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(vue@3.5.48)(workerd@1.20261217.1)(zod@4.6.7)
+        version: 1.21.1(@types/node@26.6.12)(@types/react@19.3.4)(arktype@3.0.11)(hono@5.0.6)(kysely@0.29.9)(svelte@5.63.0)(valibot@1.5.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(vue@3.5.48)(workerd@1.20261217.1)(zod@4.6.7)
 
 packages:
 
@@ -2581,8 +2581,8 @@ packages:
   hast-util-whitespace@3.0.0:
     resolution: {integrity: sha512-88JUN06ipLwsnv+dVn+OIYOvAuvBMy/Qoi6O7mQHxdPXpjy+Cd6xRkWwux7DKO+4sYILtLBRIKgsdpS2gQc7qw==}
 
-  hono@5.0.5:
-    resolution: {integrity: sha512-mvf36xYOsOlniL5LK7y1wyFKoF3YjoMDn82/IXNgTsYy9XXkpgr3/sfasrgo+ezNMwFjdS9uTOIjiHvtSztumw==}
+  hono@5.0.6:
+    resolution: {integrity: sha512-1mYlei4WmYX7vg/+hN1Ok4MLmC2U6quQBOG4xBfwVIuAzmfWMckdF8N7oNqRNZrsGLF7iuhMvvxt660gf/C5SQ==}
     engines: {node: '>=22.12.0'}
 
   hookable@5.5.3:
@@ -3942,13 +3942,13 @@ snapshots:
   '@esbuild/win32-x64@0.28.2':
     optional: true
 
-  '@hono/bun@1.0.3(hono@5.0.5)':
+  '@hono/bun@1.0.3(hono@5.0.6)':
     dependencies:
-      hono: 5.0.5
+      hono: 5.0.6
 
-  '@hono/deno@1.0.6(hono@5.0.5)':
+  '@hono/deno@1.0.6(hono@5.0.6)':
     dependencies:
-      hono: 5.0.5
+      hono: 5.0.6
 
   '@iconify-json/logos@1.2.21':
     dependencies:
@@ -4563,12 +4563,12 @@ snapshots:
       '@void/deploy-core': 1.21.1
       pathslash: 0.1.0
 
-  '@void/svelte@1.21.1(svelte@5.63.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(void@1.21.1(@types/node@26.6.12)(@types/react@19.3.4)(arktype@3.0.11)(hono@5.0.5)(kysely@0.29.9)(svelte@5.63.0)(valibot@1.5.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(vue@3.5.48)(workerd@1.20261217.1)(zod@4.6.7))':
+  '@void/svelte@1.21.1(svelte@5.63.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(void@1.21.1(@types/node@26.6.12)(@types/react@19.3.4)(arktype@3.0.11)(hono@5.0.6)(kysely@0.29.9)(svelte@5.63.0)(valibot@1.5.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(vue@3.5.48)(workerd@1.20261217.1)(zod@4.6.7))':
     dependencies:
       '@sveltejs/vite-plugin-svelte': 7.3.2(svelte@5.63.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
       svelte: 5.63.0
       vite: 8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)
-      void: 1.21.1(@types/node@26.6.12)(@types/react@19.3.4)(arktype@3.0.11)(hono@5.0.5)(kysely@0.29.9)(svelte@5.63.0)(valibot@1.5.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(vue@3.5.48)(workerd@1.20261217.1)(zod@4.6.7)
+      void: 1.21.1(@types/node@26.6.12)(@types/react@19.3.4)(arktype@3.0.11)(hono@5.0.6)(kysely@0.29.9)(svelte@5.63.0)(valibot@1.5.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(vue@3.5.48)(workerd@1.20261217.1)(zod@4.6.7)
 
   '@vue/compiler-core@3.5.48':
     dependencies:
@@ -5142,7 +5142,7 @@ snapshots:
     dependencies:
       '@types/hast': 3.0.5
 
-  hono@5.0.5: {}
+  hono@5.0.6: {}
 
   hookable@5.5.3: {}
 
@@ -6088,7 +6088,7 @@ snapshots:
     transitivePeerDependencies:
       - msw
 
-  void@1.21.1(@types/node@26.6.12)(@types/react@19.3.4)(arktype@3.0.11)(hono@5.0.5)(kysely@0.29.9)(svelte@5.63.0)(valibot@1.5.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(vue@3.5.48)(workerd@1.20261217.1)(zod@4.6.7):
+  void@1.21.1(@types/node@26.6.12)(@types/react@19.3.4)(arktype@3.0.11)(hono@5.0.6)(kysely@0.29.9)(svelte@5.63.0)(valibot@1.5.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(vue@3.5.48)(workerd@1.20261217.1)(zod@4.6.7):
     dependencies:
       '@cloudflare/build-output-utils': 1.0.5
       '@cloudflare/config': 1.3.1
@@ -6099,8 +6099,8 @@ snapshots:
       '@cloudflare/workers-auth': 0.20.4(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))
       '@cloudflare/workers-types': 5.20261223.1
       '@cloudflare/workers-utils': 0.67.1(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))
-      '@hono/bun': 1.0.3(hono@5.0.5)
-      '@hono/deno': 1.0.6(hono@5.0.5)
+      '@hono/bun': 1.0.3(hono@5.0.6)
+      '@hono/deno': 1.0.6(hono@5.0.6)
       '@napi-rs/keyring': 2.1.3
       '@void/deploy-cloudflare': 1.21.1
       '@void/deploy-core': 1.21.1
@@ -6120,7 +6120,7 @@ snapshots:
       esbuild: 0.28.2
       get-tsconfig: 4.14.8
       gray-matter: 4.0.3
-      hono: 5.0.5
+      hono: 5.0.6
       ignore: 7.0.18
       jiti: 2.7.0
       jose: 6.3.1
