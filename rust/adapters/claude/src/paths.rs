@@ -374,12 +374,15 @@ fn probe_in_readers<T: Send>(
     discover: impl FnMut(&mut dyn FnMut(PathBuf)) + Send,
     read: &(impl Fn(&PathBuf) -> T + Sync),
 ) -> (Vec<(PathBuf, T)>, Vec<Discovered>) {
+    // NOTE(2026-12-29): StaleProbe needs 32-byte alignment on x86-64. Wine 11 can place Windows thread-local storage on a narrower boundary.
+    type ProbeSlot = std::cell::RefCell<Option<Box<StaleProbe>>>;
+    const _: () = assert!(align_of::<ProbeSlot>() <= align_of::<usize>());
     thread_local! {
-        static PROBE: std::cell::RefCell<Option<StaleProbe>> = const { std::cell::RefCell::new(None) };
+        static PROBE: ProbeSlot = const { ProbeSlot::new(None) };
     }
     let probed = read_discovered_paths_with_limit(single_thread, limit, discover, |file| {
         let (bound, recorded_session) = PROBE.with_borrow_mut(|probe| {
-            let probe = probe.get_or_insert_with(|| StaleProbe::new(threshold));
+            let probe = probe.get_or_insert_with(|| Box::new(StaleProbe::new(threshold)));
             probe.threshold = threshold;
             let (live, session) =
                 ccusage_core::profile!("claude.stale_probe", probe.file(file, projects_roots));
