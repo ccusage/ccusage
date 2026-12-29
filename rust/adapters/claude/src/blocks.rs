@@ -38,7 +38,7 @@ pub(crate) struct SessionBlock {
 
 pub(crate) fn chronological(entries: &[BlockEntry]) -> Vec<&BlockEntry> {
     let mut ordered = entries.iter().collect::<Vec<_>>();
-    ordered.sort_by_key(|entry| entry.key.timestamp);
+    ccusage_core::sort::by_timestamp(&mut ordered, |entry| entry.key.timestamp);
     ordered
 }
 

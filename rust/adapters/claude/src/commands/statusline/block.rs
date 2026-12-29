@@ -106,7 +106,7 @@ pub(super) fn windowed_costs(
             .copied()
             .filter(|entry| window.contains_entry_date(entry.details.date))
             .collect::<Vec<_>>();
-        ordered.sort_by_key(|entry| entry.key.timestamp);
+        ccusage_core::sort::by_timestamp(&mut ordered, |entry| entry.key.timestamp);
         match statusline_block_anchor(
             ordered.iter().map(|entry| entry.key.timestamp),
             now,
@@ -131,7 +131,7 @@ pub(super) fn windowed_costs(
         ));
         entries = deduplicated(&mut files, observe.filter(|_| remaining.is_empty()));
     }
-    entries.sort_by_key(|entry| entry.key.timestamp);
+    ccusage_core::sort::by_timestamp(&mut entries, |entry| entry.key.timestamp);
     Ok((today_cost, active_session_block(&entries, now)))
 }
 
