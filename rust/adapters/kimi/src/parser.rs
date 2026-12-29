@@ -1,6 +1,7 @@
 use ccusage_core::cost::PriceTable;
 use ccusage_core::pricing::MatchKind;
 use std::{
+    hash::{Hash, Hasher},
     path::Path,
     sync::{Arc, OnceLock},
 };
@@ -132,7 +133,7 @@ pub(super) fn read_wire_file(
         diagnostics,
         is_usage_envelope,
         |number, line, diagnostics| {
-            if let Some(entry) = wire_line_to_entry(&line, file, number, diagnostics) {
+            if let Some(entry) = wire_line_to_entry(line, file, number, diagnostics) {
                 entries.push(kimi_entry_to_loaded(
                     prices,
                     entry,
@@ -177,7 +178,7 @@ fn read_model_from_config(root: Option<&Path>) -> String {
 }
 
 fn wire_line_to_entry(
-    line: &KimiWireLine,
+    line: KimiWireLine,
     file: &WireFile,
     number: u32,
     diagnostics: &Diagnostics,
@@ -190,7 +191,7 @@ fn wire_line_to_entry(
 }
 
 fn entry_from_usage_record(
-    line: &KimiWireLine,
+    line: KimiWireLine,
     file: &WireFile,
     number: u32,
     diagnostics: &Diagnostics,
@@ -231,9 +232,7 @@ fn entry_from_usage_record(
     let model = logged.trim_prefix("kimi-code/").to_string();
     let logged_model = line
         .model
-        .as_deref()
-        .filter(|logged| *logged != model || model == DEFAULT_MODEL)
-        .map(str::to_owned);
+        .filter(|logged| *logged != model || model == DEFAULT_MODEL);
     Some(KimiUsageEntry {
         timestamp,
         model,
@@ -248,17 +247,17 @@ fn entry_from_usage_record(
 }
 
 fn entry_from_status_update(
-    line: &KimiWireLine,
+    line: KimiWireLine,
     file: &WireFile,
     number: u32,
     diagnostics: &Diagnostics,
 ) -> Option<KimiUsageEntry> {
     let file_path = file.as_ref();
-    let message = line.message.as_ref()?;
+    let message = line.message?;
     if message.r#type.as_deref() != Some("StatusUpdate") {
         return None;
     }
-    let payload = message.payload.as_ref()?;
+    let payload = message.payload?;
     let token_usage = payload.token_usage.as_ref()?;
     let usage = TokenUsageRaw {
         input_tokens: token_usage.input_other,
@@ -297,7 +296,7 @@ fn entry_from_status_update(
             .get_or_init(|| read_model_from_config(file.config.root.as_deref()))
             .clone(),
         logged_model: None,
-        message_id: payload.message_id.clone(),
+        message_id: payload.message_id,
         input_tokens: usage.input_tokens,
         output_tokens: usage.output_tokens,
         cache_creation_tokens: usage.cache_creation_input_tokens,
@@ -334,16 +333,32 @@ fn timestamp_from_seconds(seconds: f64) -> Option<TimestampMs> {
     TimestampMs::from_instant_millis(millis as i64)
 }
 
+pub(super) struct ReplayKey<'a>(pub(super) &'a LoadedEntry);
+
+impl PartialEq for ReplayKey<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        kimi_entry_key(self.0) == kimi_entry_key(other.0)
+    }
+}
+
+impl Eq for ReplayKey<'_> {}
+
+impl Hash for ReplayKey<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        kimi_entry_key(self.0).hash(state);
+    }
+}
+
 #[derive(Debug, PartialEq, Eq, Hash)]
-pub(super) struct KimiEntryKey {
-    session_id: Arc<str>,
-    message_id: Option<String>,
+struct KimiEntryKey<'a> {
+    session_id: &'a str,
+    message_id: Option<&'a str>,
     timestamp: TimestampMs,
-    model: Option<String>,
+    model: Option<&'a str>,
     tokens: [u64; 5],
 }
 
-pub(super) fn kimi_entry_key(entry: &LoadedEntry) -> KimiEntryKey {
+fn kimi_entry_key(entry: &LoadedEntry) -> KimiEntryKey<'_> {
     let usage = entry.usage;
     let (output_tokens, remainder) = ccusage_core::AdditionalTokens {
         reasoning: 0,
@@ -351,10 +366,10 @@ pub(super) fn kimi_entry_key(entry: &LoadedEntry) -> KimiEntryKey {
     }
     .replay_counts(usage.output_tokens);
     KimiEntryKey {
-        session_id: Arc::clone(&entry.session_id),
-        message_id: entry.message_id.clone(),
+        session_id: &entry.session_id,
+        message_id: entry.message_id.as_deref(),
         timestamp: entry.timestamp,
-        model: entry.model.clone(),
+        model: entry.model.as_deref(),
         tokens: [
             usage.input_tokens,
             output_tokens,
@@ -505,6 +520,30 @@ mod tests {
     }
 
     #[test]
+    fn replay_keys_borrow_message_and_model_strings() {
+        let fixture = fs_fixture!({
+            "config.json": r#"{"model":"sample"}"#,
+            "sessions/g/s/wire.jsonl":
+                r#"{"timestamp":1770983427,"message":{"type":"StatusUpdate","payload":{"message_id":"m","token_usage":{"input_other":100}}}}"#,
+        });
+        let files = WireFile::from_paths(
+            &fixture.path("sessions"),
+            vec![fixture.path("sessions/g/s/wire.jsonl")],
+        );
+        let entries = read_wire(&files[0], &Diagnostics::new("kimi"));
+        let entry = &entries[0];
+        let key = kimi_entry_key(entry);
+        assert_eq!(
+            key.message_id.as_ref().unwrap().as_ptr(),
+            entry.message_id.as_ref().unwrap().as_ptr()
+        );
+        assert_eq!(
+            key.model.as_ref().unwrap().as_ptr(),
+            entry.model.as_ref().unwrap().as_ptr()
+        );
+    }
+
+    #[test]
     fn shares_the_config_model_per_root_and_loads_it_only_for_legacy_usage() {
         let legacy = r#"{"timestamp":1770983427,"message":{"type":"StatusUpdate","payload":{"token_usage":{"input_other":10}}}}"#;
         let modern = r#"{"type":"usage.record","model":"kimi-k2","usageScope":"turn","usage":{"inputOther":10},"time":1770983427000}"#;
@@ -636,7 +675,7 @@ mod tests {
         .unwrap();
 
         let entry = wire_line_to_entry(
-            &line,
+            line,
             &WireFile::from_paths(&fixture.path("sessions"), vec![file]).remove(0),
             1,
             &Diagnostics::new("kimi"),
@@ -671,7 +710,7 @@ mod tests {
                 "usage":{"inputOther":100}}"#,
         )
         .unwrap();
-        let entry = entry_from_usage_record(&line, &file, 1, &Diagnostics::new("kimi")).unwrap();
+        let entry = entry_from_usage_record(line, &file, 1, &Diagnostics::new("kimi")).unwrap();
         let mut pricing = ccusage_core::PricingMap::default();
         pricing.load_json(
             r#"{

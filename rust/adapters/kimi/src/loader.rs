@@ -1,12 +1,12 @@
 use ccusage_adapter_common::{
-    billing::ModelPriceCache, dedupe::dedupe_preferred, source::LoadContext,
-    units::read_typed_units_state,
+    billing::ModelPriceCache, source::LoadContext, units::read_typed_units_state,
 };
+use ccusage_core::fast::FxHashMap;
 
 use crate::{LoadedEntry, Result};
 
 use super::{
-    parser::{kimi_entry_key, read_wire_file},
+    parser::{ReplayKey, read_wire_file},
     paths::discover_wire_files,
 };
 
@@ -24,13 +24,29 @@ pub(crate) fn load_entries(cx: &LoadContext<'_>) -> Result<Vec<LoadedEntry>> {
             read_wire_file(prices, file, tz, pricing, cx.diagnostics)
         },
     );
-    let mut entries = dedupe_preferred(
-        loaded.into_iter().flatten().flatten(),
-        kimi_entry_key,
-        |entry, other| entry.usage.output_tokens > other.usage.output_tokens,
-    );
+    let (positions, unique) = replay_positions(&loaded);
+    let mut entries = Vec::with_capacity(unique);
+    for (entry, position) in loaded.into_iter().flatten().flatten().zip(positions) {
+        if position == entries.len() {
+            entries.push(entry);
+        } else if entry.usage.output_tokens > entries[position].usage.output_tokens {
+            entries[position] = entry;
+        }
+    }
     LoadedEntry::sort_by_timestamp(&mut entries);
     Ok(entries)
+}
+
+fn replay_positions(loaded: &[Option<Vec<LoadedEntry>>]) -> (Vec<usize>, usize) {
+    let total = loaded.iter().flatten().map(Vec::len).sum();
+    let mut seen = FxHashMap::default();
+    seen.reserve(total);
+    let mut positions = Vec::with_capacity(total);
+    for entry in loaded.iter().flatten().flatten() {
+        let next = seen.len();
+        positions.push(*seen.entry(ReplayKey(entry)).or_insert(next));
+    }
+    (positions, seen.len())
 }
 
 #[cfg(test)]
@@ -99,6 +115,75 @@ mod tests {
                 assert_eq!(entries[0].cost, 200.0);
             })
         }
+    }
+
+    #[test]
+    fn preferred_copies_keep_the_first_position_on_timestamp_ties() {
+        ccusage_test_support::install_pricing_snapshots();
+        let row = |id: &str, output: u64| {
+            serde_json::json!({
+                "timestamp": 1770983427,
+                "message": {
+                    "type": "StatusUpdate",
+                    "payload": {
+                        "message_id": id,
+                        "token_usage": {"input_other": 100, "output": output, "total": 150}
+                    }
+                }
+            })
+            .to_string()
+        };
+        let fixture = fs_fixture!({
+            "config.json": r#"{"model":"sample"}"#,
+            "sessions/group/session-a/agents/one/wire.jsonl":
+                [row("a", 0), row("b", 0), row("c", 50)].join("\n"),
+            "sessions/group/session-a/agents/spare/wire.jsonl": "",
+            "sessions/group/session-a/agents/two/wire.jsonl":
+                [row("b", 50), row("a", 50), row("b", 0)].join("\n"),
+        });
+        Environment::with_var(KIMI_DATA_DIR_ENV, fixture.root()).run(|| {
+            let entries = ccusage_adapter_common::testing::entries(
+                &crate::SOURCE,
+                &SharedArgs::default(),
+                Default::default(),
+                Some(&PricingMap::default()),
+            )
+            .unwrap();
+            let copies: Vec<_> = entries
+                .iter()
+                .map(|entry| (entry.message_id.as_deref(), entry.usage.output_tokens))
+                .collect();
+            assert_eq!(copies, [(Some("a"), 50), (Some("b"), 50), (Some("c"), 50)]);
+        });
+    }
+
+    #[test]
+    fn equal_output_keeps_the_first_logged_price_across_files() {
+        ccusage_test_support::install_pricing_snapshots();
+        let mut pricing = PricingMap::default();
+        pricing.load_json(
+            r#"{
+            "kimi-code/sample":{"input_cost_per_token":1,"output_cost_per_token":1},
+            "sample":{"input_cost_per_token":2,"output_cost_per_token":2}
+        }"#,
+        );
+        let fixture = fs_fixture!({
+            "sessions/group/session-a/agents/one/wire.jsonl":
+                r#"{"type":"usage.record","time":1794909600000,"usageScope":"turn","model":"kimi-code/sample","usage":{"inputOther":100,"output":20}}"#,
+            "sessions/group/session-a/agents/two/wire.jsonl":
+                r#"{"type":"usage.record","time":1794909600000,"usageScope":"turn","model":"sample","usage":{"inputOther":100,"output":20}}"#,
+        });
+        Environment::with_var(KIMI_DATA_DIR_ENV, fixture.root()).run(|| {
+            let entries = ccusage_adapter_common::testing::entries(
+                &crate::SOURCE,
+                &SharedArgs::default(),
+                Default::default(),
+                Some(&pricing),
+            )
+            .unwrap();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].cost, 120.0);
+        });
     }
 
     #[test]
