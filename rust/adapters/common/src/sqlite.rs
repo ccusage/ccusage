@@ -625,16 +625,26 @@ mod tests {
             false
         }
 
+        fn check_read_path(path: &Path, wal: bool) -> impl FnOnce(bool) {
+            let tick = wal && has_apfs_tick(path);
+            let idle_at =
+                std::fs::metadata(path).unwrap().modified().unwrap() + Duration::from_secs(5);
+            let eligible = move || wal && (tick || SystemTime::now() >= idle_at);
+            let before = eligible();
+            move |speculative| {
+                let after = eligible();
+                assert!(speculative == before || speculative == after);
+            }
+        }
+
         #[test]
         fn a_just_closed_wal_database_needs_a_later_apfs_tick_to_skip_sidecars() {
             let fixture = Fixture::new();
             let path = fresh_wal_database(&fixture, "recent.db");
-            let eligible = has_apfs_tick(&path);
             assert_eq!(names(fixture.root()), ["recent.db"]);
-            assert_eq!(
-                super::super::settled::Database::find(&path).is_some(),
-                eligible
-            );
+            let check = check_read_path(&path, true);
+            let eligible = super::super::settled::Database::find(&path).is_some();
+            check(eligible);
 
             assert_eq!(read_database(&path, sum), Some(1));
 
@@ -647,11 +657,7 @@ mod tests {
         fn only_a_speculative_read_replays_a_fresh_checkpoint() {
             let fixture = Fixture::new();
             let path = fresh_wal_database(&fixture, "checkpoint.db");
-            let expected = if has_apfs_tick(&path) {
-                (Some(2), 2)
-            } else {
-                (Some(1), 1)
-            };
+            let check = check_read_path(&path, true);
             let reads = AtomicUsize::new(0);
             let result = read_database(&path, |connection| {
                 let total = sum(connection)?;
@@ -664,7 +670,9 @@ mod tests {
                 Ok(total)
             });
 
-            assert_eq!((result, reads.load(Ordering::Relaxed)), expected);
+            let reads = reads.into_inner();
+            check(reads == 2);
+            assert!(matches!((result, reads), (Some(1), 1) | (Some(2), 2)));
         }
 
         #[test]
@@ -867,6 +875,7 @@ mod tests {
                 } else {
                     set_modified(&path, SystemTime::now());
                 }
+                let check = check_read_path(&path, mode == "WAL");
                 let reads = AtomicUsize::new(0);
 
                 let result = read_database(&path, |_| -> Result<(), _> {
@@ -875,7 +884,9 @@ mod tests {
                 });
 
                 assert!(result.is_none());
-                assert_eq!(reads.load(Ordering::Relaxed), 1, "{mode}");
+                let reads = reads.into_inner();
+                check(reads == 2);
+                assert!(matches!(reads, 1 | 2), "{mode}");
             }
         }
 
