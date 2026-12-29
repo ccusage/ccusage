@@ -107,14 +107,14 @@ impl Database {
             .ok()?
             .as_secs();
         let version = Version::of(&metadata);
-        #[cfg(target_os = "macos")]
         let directory = if decision::old_enough(age) {
             None
         } else {
+            #[cfg(not(target_os = "macos"))]
+            return None;
+            #[cfg(target_os = "macos")]
             Some(apfs_directory(&file, &path, &version)?)
         };
-        #[cfg(not(target_os = "macos"))]
-        let directory = None;
         let mut header = [0; 20];
         file.read_exact(&mut header).ok()?;
         // NOTE(2026-12-28, #2954): Both file format version bytes are 2 in WAL mode. Only there do uncommitted pages stay out of the main file, so its size and times tell whether a reader can see a half-finished write.
