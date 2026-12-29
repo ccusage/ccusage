@@ -1,12 +1,11 @@
-use ccusage_core::cost::PriceTable;
 use ccusage_core::{
-    cost::{EntryPricing, UsageGranularity},
-    pricing::MatchKind,
+    cost::{PriceTable, UsageGranularity, price_resolved_entry},
+    pricing::{MatchKind, PricingHandle, PricingMap},
 };
-use std::{ops::ControlFlow, path::Path};
+use std::{collections::VecDeque, ops::ControlFlow, path::Path};
 
 use ccusage_adapter_common::{
-    billing::{host_provider, price_entry_for_provider},
+    billing::{billing_route, host_provider},
     jsonl::{self, ReadPolicy},
     units::{UnitError, read_json},
 };
@@ -136,10 +135,77 @@ fn settings_timestamp(
     Some((timestamp, None))
 }
 
-pub(super) fn price_droid(
-    entry: &DroidEntry,
-    pricing: PriceTable<'_>,
-) -> (f64, Option<String>, bool) {
+const MAX_CACHED_PRICES: usize = 32;
+
+struct CachedPrice {
+    model: String,
+    logged_model: Option<String>,
+    provider: String,
+    provider_locked: bool,
+    handle: Option<PricingHandle>,
+}
+
+pub(super) struct DroidPrices<'a> {
+    table: PriceTable<'a>,
+    handles: VecDeque<CachedPrice>,
+}
+
+impl<'a> DroidPrices<'a> {
+    pub(super) fn new(table: PriceTable<'a>) -> Self {
+        Self {
+            table,
+            handles: VecDeque::new(),
+        }
+    }
+
+    pub(super) fn price(&mut self, entry: &DroidEntry) -> (f64, Option<String>, bool) {
+        let Some(map) = self.table.as_map() else {
+            return (0.0, None, false);
+        };
+        let handle = if let Some(cached) = self.handles.iter().rev().find(|cached| {
+            cached.model == entry.model
+                && cached.logged_model == entry.logged_model
+                && cached.provider == entry.provider
+                && cached.provider_locked == entry.provider_locked
+        }) {
+            cached.handle
+        } else {
+            let handle = resolve_droid(entry, map);
+            if self.handles.len() == MAX_CACHED_PRICES {
+                self.handles.pop_front();
+            }
+            self.handles.push_back(CachedPrice {
+                model: entry.model.clone(),
+                logged_model: entry.logged_model.clone(),
+                provider: entry.provider.clone(),
+                provider_locked: entry.provider_locked,
+                handle,
+            });
+            handle
+        };
+        let usage = TokenUsageRaw {
+            output_tokens: entry
+                .usage
+                .output_tokens
+                .saturating_add(entry.additional.reasoning),
+            ..entry.usage
+        };
+        let (cost, missing) = price_resolved_entry(
+            &entry.model,
+            usage,
+            entry.pricing_timestamp,
+            UsageGranularity::Aggregate,
+            handle.as_ref(),
+        );
+        (
+            cost,
+            missing,
+            handle.is_some_and(|handle| handle.is_estimate()),
+        )
+    }
+}
+
+fn resolve_droid(entry: &DroidEntry, map: &PricingMap) -> Option<PricingHandle> {
     let (direct, reseller) = provider_prefixes(&entry.provider);
     let logged = entry.logged_model.as_deref().unwrap_or(&entry.model);
     let locked: Vec<_> = direct
@@ -175,24 +241,13 @@ pub(super) fn price_droid(
                 .map(|name| (name.as_str(), MatchKind::Fuzzy)),
         )
         .collect();
-    let entry_pricing = EntryPricing {
-        granularity: UsageGranularity::Aggregate,
-        usage: entry.usage,
-        reasoning_tokens: entry.additional.reasoning,
-        reported_model: Some(&entry.model),
-        candidates: &candidates,
-        stored_cost: None,
-        timestamp: entry.pricing_timestamp,
-    };
     let recorded_provider = entry.provider_locked.then_some(entry.provider.as_str());
-    let priced = price_entry_for_provider(entry_pricing, recorded_provider, pricing);
-    (
-        priced.cost,
-        priced
-            .missing_pricing
-            .then(|| ccusage_core::model_aliases::resolve_model_name(&entry.model).into_owned()),
-        priced.estimated,
-    )
+    let reported = Some(entry.model.as_str());
+    match billing_route(recorded_provider) {
+        Some(route) => map.resolve_handle_on_route(reported, &candidates, route),
+        None => map.resolve_handle(reported, &candidates),
+    }
+    .map(|(_, handle)| handle)
 }
 
 fn provider_prefixes(provider: &str) -> (Vec<String>, Option<String>) {
@@ -352,6 +407,55 @@ fn extract_droid_model_from_line(line: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    fn pricing_entry(model: &str) -> DroidEntry {
+        DroidEntry {
+            timestamp: crate::TimestampMs::from_millis(0),
+            pricing_timestamp: None,
+            session_id: "session".into(),
+            model: model.into(),
+            logged_model: None,
+            provider: "unknown".into(),
+            provider_locked: false,
+            usage: TokenUsageRaw::default(),
+            additional: AdditionalTokens::default(),
+        }
+    }
+
+    #[test]
+    fn reused_prices_keep_the_provider_and_the_original_model() {
+        ccusage_test_support::install_pricing_snapshots();
+        let mut pricing = ccusage_core::PricingMap::default();
+        pricing.load_json(
+            r#"{
+                "sample":{"input_cost_per_token":1,"output_cost_per_token":1},
+                "x/sample":{"input_cost_per_token":2,"output_cost_per_token":1},
+                "y/sample":{"input_cost_per_token":3,"output_cost_per_token":1},
+                "x/revision":{"input_cost_per_token":4,"output_cost_per_token":1}
+            }"#,
+        );
+        let mut prices = DroidPrices::new(PriceTable::Calculate(&pricing));
+        for (provider, locked, logged, expected) in [
+            ("x", true, None, 2.0),
+            ("x", false, None, 1.0),
+            ("y", true, None, 3.0),
+            ("x", true, Some("revision"), 4.0),
+            ("x", true, None, 2.0),
+        ] {
+            let entry = DroidEntry {
+                logged_model: logged.map(str::to_owned),
+                provider: provider.into(),
+                provider_locked: locked,
+                usage: TokenUsageRaw {
+                    input_tokens: 1,
+                    ..Default::default()
+                },
+                ..pricing_entry("sample")
+            };
+            assert_eq!(prices.price(&entry), (expected, None, false));
+        }
+        assert_eq!(prices.handles.len(), 4);
+    }
+
     #[test]
     fn zero_rates_stop_candidate_fallback() {
         ccusage_test_support::install_pricing_snapshots();
@@ -373,7 +477,7 @@ mod tests {
         let mut pricing = ccusage_core::PricingMap::default();
         pricing.load_json(r#"{"sample":{"litellm_provider": "openai", "input_cost_per_token":0,"output_cost_per_token":0},"vendor/sample":{"input_cost_per_token":1,"output_cost_per_token":1}}"#);
         assert_eq!(
-            price_droid(&entry, PriceTable::Calculate(&pricing)),
+            DroidPrices::new(PriceTable::Calculate(&pricing)).price(&entry),
             (0.0, None, false)
         );
     }
@@ -420,11 +524,10 @@ mod tests {
     }
 
     #[test]
-    fn does_not_use_display_timestamp_for_droid_pricing() {
+    fn reused_prices_apply_each_lock_time_and_ignore_file_times() {
         let timestamp = parse_ts_timestamp("2026-08-17T01:00:00Z").unwrap();
-        let entry = DroidEntry {
+        let mut entry = DroidEntry {
             timestamp,
-
             pricing_timestamp: None,
             session_id: "session".to_string(),
             model: "deepseek-v4-flash".to_string(),
@@ -438,10 +541,65 @@ mod tests {
             additional: AdditionalTokens::default(),
         };
 
-        assert_eq!(
-            price_droid(&entry, PriceTable::Auto(&deepseek_pricing())).0,
-            0.14
-        );
+        let map = deepseek_pricing();
+        let mut prices = DroidPrices::new(PriceTable::Auto(&map));
+        for (time, expected) in [
+            (None, 0.14),
+            (Some(timestamp), 0.44),
+            (
+                Some(parse_ts_timestamp("2026-08-17T05:00:00Z").unwrap()),
+                0.22,
+            ),
+            (None, 0.14),
+        ] {
+            entry.pricing_timestamp = time;
+            assert_eq!(prices.price(&entry), (expected, None, false));
+        }
+        assert_eq!(prices.handles.len(), 1);
+    }
+
+    #[test]
+    fn cached_misses_and_aggregate_rates_use_the_current_usage() {
+        ccusage_test_support::install_pricing_snapshots();
+        let mut map = PricingMap::default();
+        map.load_json(r#"{"sample":{"input_cost_per_token":1,"output_cost_per_token":2,
+            "input_cost_per_token_above_200k_tokens":5,"output_cost_per_token_above_200k_tokens":6}}"#);
+        let mut prices = DroidPrices::new(PriceTable::Calculate(&map));
+        let mut entry = pricing_entry("absent");
+        assert_eq!(prices.price(&entry), (0.0, None, false));
+        entry.additional.reasoning = 7;
+        assert_eq!(prices.price(&entry), (0.0, Some("absent".into()), false));
+        entry.model = "sample".into();
+        assert_eq!(prices.price(&entry), (14.0, None, false));
+        entry.usage.input_tokens = 300_000;
+        entry.usage.output_tokens = 5;
+        assert_eq!(prices.price(&entry), (300_024.0, None, false));
+        assert_eq!(prices.handles.len(), 2);
+        for index in 0..MAX_CACHED_PRICES * 2 {
+            entry.model = format!("unpriced-{index}");
+            assert_eq!(
+                prices.price(&entry),
+                (0.0, Some(entry.model.clone()), false)
+            );
+        }
+        assert_eq!(prices.handles.len(), MAX_CACHED_PRICES);
+        entry.model = "sample".into();
+        assert_eq!(prices.price(&entry), (300_024.0, None, false));
+    }
+
+    #[test]
+    fn estimated_pricing_survives_a_cache_hit() {
+        ccusage_test_support::install_pricing_snapshots();
+        let pricing = PricingMap::load_embedded();
+        let mut prices = DroidPrices::new(PriceTable::Calculate(&pricing));
+        let mut entry = pricing_entry("kyma/glm-4.7-flash");
+        for (input, expected) in [(1_000_000, 0.08), (2_000_000, 0.16)] {
+            entry.usage.input_tokens = input;
+            let (cost, missing, estimated) = prices.price(&entry);
+            assert!(estimated);
+            assert!(missing.is_none());
+            assert!((cost - expected).abs() < 1e-12);
+        }
     }
 
     #[test]
@@ -505,7 +663,8 @@ mod pricing_identity_tests {
             ("context.settings.json", 15.0),
         ] {
             let entry = load_settings_file(&fixture.path(name)).unwrap().unwrap();
-            let (cost, missing, _) = price_droid(&entry, PriceTable::Calculate(&pricing));
+            let (cost, missing, _) =
+                DroidPrices::new(PriceTable::Calculate(&pricing)).price(&entry);
             assert!((cost - expected).abs() < 1e-12, "{name}: {cost}");
             assert_eq!(missing, None);
         }
@@ -536,7 +695,8 @@ mod pricing_identity_tests {
         });
         for label in ["unlocked.settings.json", "locked.settings.json"] {
             let entry = load_settings_file(&fixture.path(label)).unwrap().unwrap();
-            let (cost, missing, _) = price_droid(&entry, PriceTable::Calculate(&pricing));
+            let (cost, missing, _) =
+                DroidPrices::new(PriceTable::Calculate(&pricing)).price(&entry);
             assert!((cost - 1.53).abs() < 1e-12, "{label}: {cost}");
             assert_eq!(missing, None);
         }
@@ -584,7 +744,8 @@ mod pricing_identity_tests {
             let entry = load_settings_file(&fixture.path("s.settings.json"))
                 .unwrap()
                 .unwrap();
-            let (cost, missing, _) = price_droid(&entry, PriceTable::Calculate(&pricing));
+            let (cost, missing, _) =
+                DroidPrices::new(PriceTable::Calculate(&pricing)).price(&entry);
             assert!((cost - expected).abs() < 1e-12, "{case}: {cost}");
             assert_eq!(missing, None, "{case}");
         }
@@ -610,7 +771,7 @@ mod pricing_identity_tests {
             },
         )]));
         assert_eq!(
-            price_droid(&entry, PriceTable::Calculate(&prices)),
+            DroidPrices::new(PriceTable::Calculate(&prices)).price(&entry),
             (500.0, None, false)
         );
     }
@@ -628,7 +789,8 @@ mod pricing_identity_tests {
             ("deepseek.settings.json", 0.00075),
         ] {
             let entry = load_settings_file(&fixture.path(name)).unwrap().unwrap();
-            let (cost, missing, _) = price_droid(&entry, PriceTable::Calculate(&pricing));
+            let (cost, missing, _) =
+                DroidPrices::new(PriceTable::Calculate(&pricing)).price(&entry);
             assert!((cost - expected).abs() < 1e-12, "{name}: {cost}");
             assert_eq!(missing, None, "{name}");
         }
@@ -649,7 +811,7 @@ mod pricing_identity_tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(entry.provider, "openai");
-            let (cost, missing, _) = price_droid(&entry, PriceTable::Calculate(pricing));
+            let (cost, missing, _) = DroidPrices::new(PriceTable::Calculate(pricing)).price(&entry);
             assert!(
                 (cost - rate / 1_000.0).abs() < 1e-12,
                 "{settings}: {cost} != {rate} / 1000"
@@ -738,7 +900,8 @@ mod pricing_identity_tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(entry.model, normalized);
-            let (cost, missing, _) = price_droid(&entry, PriceTable::Calculate(&pricing));
+            let (cost, missing, _) =
+                DroidPrices::new(PriceTable::Calculate(&pricing)).price(&entry);
             assert!(
                 (cost - (input + output) / 1000.0).abs() < 1e-12,
                 "{raw}: {cost}"

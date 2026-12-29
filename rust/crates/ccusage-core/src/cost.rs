@@ -128,10 +128,26 @@ pub fn price_resolved_usage(
     timestamp: crate::TimestampMs,
     rates: Option<&PricingHandle>,
 ) -> (f64, Option<String>) {
+    price_resolved_entry(
+        model,
+        usage,
+        Some(timestamp),
+        UsageGranularity::Request,
+        rates,
+    )
+}
+
+pub fn price_resolved_entry(
+    model: &str,
+    usage: crate::TokenUsageRaw,
+    timestamp: Option<crate::TimestampMs>,
+    granularity: UsageGranularity,
+    rates: Option<&PricingHandle>,
+) -> (f64, Option<String>) {
     match rates {
         Some(handle) => (
-            handle.with_rates_at(Some(timestamp), |rates| {
-                resolved_charge(usage, UsageGranularity::Request, *rates)
+            handle.with_rates_at(timestamp, |rates| {
+                resolved_charge(usage, granularity, *rates)
             }),
             None,
         ),
