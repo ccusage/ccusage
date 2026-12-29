@@ -29,12 +29,17 @@ impl EntrySource for Qwen {
         loader::load_entries_with_context(cx)
     }
 
-    fn report_json(&self, rows: &[UsageSummary], kind: AgentReportKind) -> serde_json::Value {
-        let mut report = ccusage_adapter_common::report::report_json(rows, kind, true);
+    fn report(
+        &self,
+        rows: Vec<UsageSummary>,
+        kind: AgentReportKind,
+    ) -> ccusage_core::output::ReportJson {
         if rows.is_empty() {
+            let mut report = ccusage_adapter_common::report::report_json(&rows, kind, true);
             report["totals"] = serde_json::Value::Null;
+            return report.into();
         }
-        report
+        ccusage_adapter_common::report::for_output(rows, kind, true)
     }
 }
 

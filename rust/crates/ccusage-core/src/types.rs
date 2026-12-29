@@ -99,25 +99,26 @@ impl TokenCounts {
     }
 }
 
+// NOTE(2026-12-29): Session JSON writes both breakdown types directly. Keep their keys in serde_json::Value order.
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelBreakdown {
-    pub model_name: String,
-    pub input_tokens: u64,
-    pub output_tokens: u64,
-    pub cache_creation_tokens: u64,
-    pub cache_read_tokens: u64,
     /// Subset of `cache_creation_tokens` written with the 1-hour TTL. The rest used the 5-minute TTL.
     /// `None` means that no entry reported a TTL split.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_creation_1h_tokens: Option<u64>,
-    #[serde(skip_serializing)]
-    pub extra_total_tokens: u64,
+    pub cache_creation_tokens: u64,
+    pub cache_read_tokens: u64,
     pub cost: f64,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub missing_pricing: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub estimated_pricing: bool,
+    #[serde(skip_serializing)]
+    pub extra_total_tokens: u64,
+    pub input_tokens: u64,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub missing_pricing: bool,
+    pub model_name: String,
+    pub output_tokens: u64,
     /// Subset of `cost` taken from stored `costUSD` values in `auto` mode.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stored_cost: Option<f64>,
@@ -130,11 +131,11 @@ pub struct ModelBreakdown {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TierBreakdown {
-    pub tier: &'static str,
-    pub input_tokens: u64,
-    pub output_tokens: u64,
     pub cache_creation_tokens: u64,
     pub cache_read_tokens: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub tier: &'static str,
 }
 
 impl TierBreakdown {

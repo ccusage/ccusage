@@ -21,7 +21,7 @@ pub(crate) fn run_focused(source: &dyn EntrySource, args: AgentCommandArgs) -> R
     let rows = focused_rows(source, &args)?;
     let shared = &args.shared;
     if let Some(json) = json_output(shared) {
-        return json.print(source.report_json(&rows, args.kind));
+        return json.print(source.report(rows, args.kind));
     }
     source.print_table(&rows, args.kind, shared)
 }
