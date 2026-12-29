@@ -5,6 +5,12 @@ description: News, releases, and deep dives from the ccusage project.
 
 # Blog
 
+## [What’s new in ccusage 20.1.6](/blog/ccusage-20-1-6)
+
+_29 December 2026 · Engineering_
+
+When we timed all 20 agents on our Mac, we found our benchmarks had missed the slowest one. We compare 47 commands with 20.1.5 and show how we used Verus to check when we can read SQLite without locks.
+
 ## [What’s new in ccusage 20.1.5](/blog/after-20-1-4) {#i-rewrote-ccusage-in-blood-and-kept-rust}
 
 _27 December 2026 · Engineering_
