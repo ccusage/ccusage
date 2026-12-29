@@ -20,20 +20,20 @@ expression: row
   ],
   "modelBreakdowns": [
     {
-      "modelName": "claude-sonnet-4-20250514",
-      "inputTokens": 20,
-      "outputTokens": 10,
       "cacheCreationTokens": 0,
       "cacheReadTokens": 0,
-      "cost": 0.25
+      "cost": 0.25,
+      "inputTokens": 20,
+      "modelName": "claude-sonnet-4-20250514",
+      "outputTokens": 10
     },
     {
-      "modelName": "gpt-5.2-codex",
-      "inputTokens": 100,
-      "outputTokens": 50,
       "cacheCreationTokens": 10,
       "cacheReadTokens": 5,
-      "cost": 0.125
+      "cost": 0.125,
+      "inputTokens": 100,
+      "modelName": "gpt-5.2-codex",
+      "outputTokens": 50
     }
   ],
   "versions": [

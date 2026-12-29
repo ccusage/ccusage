@@ -1,4 +1,5 @@
 use ccusage_core::cli::{AgentReportKind, SharedArgs};
+use ccusage_core::output::ReportJson;
 use ccusage_core::{
     Color, ColumnKind, Result, SimpleTable, Totals, USAGE_COMPACT_WIDTH_THRESHOLD, UsageSummary,
     color, first_column, format_breakdown_model_label, format_currency, format_models_multiline,
@@ -244,6 +245,17 @@ fn agent_report_label(kind: AgentReportKind) -> &'static str {
         AgentReportKind::Monthly => "Monthly",
         AgentReportKind::Session => "Session",
     }
+}
+
+pub fn for_output(
+    rows: Vec<UsageSummary>,
+    kind: AgentReportKind,
+    session_metadata: bool,
+) -> ReportJson {
+    if kind == AgentReportKind::Session {
+        return ReportJson::sessions(rows, session_metadata);
+    }
+    report_json(&rows, kind, session_metadata).into()
 }
 
 pub fn report_json(

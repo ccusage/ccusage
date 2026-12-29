@@ -118,9 +118,22 @@ pub struct ReportJson(Contents);
 enum Contents {
     Single(Value),
     Sections(Vec<(&'static str, Value)>),
+    Sessions(SessionRows, Value),
 }
 
 impl ReportJson {
+    pub fn sessions(rows: Vec<UsageSummary>, metadata: bool) -> Self {
+        let totals = totals_json(&rows);
+        Self(Contents::Sessions(
+            SessionRows {
+                rows,
+                metadata,
+                no_cost: false,
+            },
+            totals,
+        ))
+    }
+
     pub fn sections(fields: Vec<(&'static str, Value)>) -> Self {
         Self(Contents::Sections(fields))
     }
@@ -143,6 +156,12 @@ impl Serialize for PreparedJson<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
         match &self.report().0 {
             Contents::Single(value) => value.serialize(serializer),
+            Contents::Sessions(rows, totals) => {
+                let mut map = serializer.serialize_map(Some(2))?;
+                map.serialize_entry("sessions", rows)?;
+                map.serialize_entry("totals", totals)?;
+                map.end()
+            }
             Contents::Sections(fields) => {
                 let mut map = serializer.serialize_map(Some(fields.len()))?;
                 for (key, value) in fields {
@@ -179,6 +198,10 @@ impl delivery::Report for ReportJson {
     fn redact(&mut self) {
         match &mut self.0 {
             Contents::Single(value) => strip_cost_json(value),
+            Contents::Sessions(rows, totals) => {
+                rows.no_cost = true;
+                strip_cost_json(totals);
+            }
             Contents::Sections(fields) => {
                 fields.retain_mut(|(key, value)| keep_report_field(key, value))
             }
@@ -274,49 +297,83 @@ fn strip_cost_json(value: &mut Value) {
     }
 }
 
+struct SessionRows {
+    rows: Vec<UsageSummary>,
+    metadata: bool,
+    no_cost: bool,
+}
+
+impl Serialize for SessionRows {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.rows.iter().map(|row| AgentSummary {
+            row,
+            kind: AgentReportKind::Session,
+            metadata: self.metadata,
+            no_cost: self.no_cost,
+        }))
+    }
+}
+
+struct AgentSummary<'a> {
+    row: &'a UsageSummary,
+    kind: AgentReportKind,
+    metadata: bool,
+    no_cost: bool,
+}
+
+impl Serialize for AgentSummary<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        let row = self.row;
+        let mut map = serializer.serialize_map(None)?;
+        // NOTE(2026-12-29): Only session rows go straight to the writer. Other periods get their key order from serde_json::Value.
+        map.serialize_entry("cacheCreationTokens", &row.cache_creation_tokens)?;
+        map.serialize_entry("cacheReadTokens", &row.cache_read_tokens)?;
+        if let Some(credits) = row.credits {
+            map.serialize_entry("credits", &credits)?;
+        }
+        if self.metadata {
+            map.serialize_entry("firstActivity", &row.first_activity)?;
+        }
+        map.serialize_entry("inputTokens", &row.input_tokens)?;
+        if self.metadata {
+            map.serialize_entry("lastActivity", &row.last_activity)?;
+        }
+        if let Some(count) = row.message_count {
+            map.serialize_entry("messageCount", &count)?;
+        }
+        if self.no_cost {
+            let mut breakdowns =
+                serde_json::to_value(&row.model_breakdowns).map_err(serde::ser::Error::custom)?;
+            strip_cost_json(&mut breakdowns);
+            map.serialize_entry("modelBreakdowns", &breakdowns)?;
+        } else {
+            map.serialize_entry("modelBreakdowns", &row.model_breakdowns)?;
+        }
+        map.serialize_entry("modelsUsed", &row.models_used)?;
+        map.serialize_entry("outputTokens", &row.output_tokens)?;
+        if self.metadata {
+            map.serialize_entry("projectPath", &row.project_path)?;
+        }
+        map.serialize_entry(period_key(self.kind), summary_period(row))?;
+        if !self.no_cost {
+            map.serialize_entry("totalCost", &row.total_cost)?;
+        }
+        map.serialize_entry("totalTokens", &row.total_tokens())?;
+        map.end()
+    }
+}
+
 pub fn agent_summary_json(
     row: &UsageSummary,
     kind: AgentReportKind,
     include_session_metadata: bool,
 ) -> Value {
-    let mut value = json!({
-        period_key(kind): summary_period(row),
-        "inputTokens": row.input_tokens,
-        "outputTokens": row.output_tokens,
-        "cacheCreationTokens": row.cache_creation_tokens,
-        "cacheReadTokens": row.cache_read_tokens,
-        "totalTokens": row.total_tokens(),
-        "totalCost": row.total_cost,
-        "modelsUsed": row.models_used,
-        "modelBreakdowns": row.model_breakdowns,
-    });
-    if let (Some(obj), Some(credits)) = (value.as_object_mut(), row.credits) {
-        obj.insert("credits".to_string(), json!(credits));
-    }
-    if let (Some(obj), Some(message_count)) = (value.as_object_mut(), row.message_count) {
-        obj.insert("messageCount".to_string(), json!(message_count));
-    }
-    if include_session_metadata && let Some(obj) = value.as_object_mut() {
-        obj.insert(
-            "lastActivity".to_string(),
-            row.last_activity
-                .as_ref()
-                .map_or(Value::Null, |value| json!(value)),
-        );
-        obj.insert(
-            "firstActivity".to_string(),
-            row.first_activity
-                .as_ref()
-                .map_or(Value::Null, |value| json!(value)),
-        );
-        obj.insert(
-            "projectPath".to_string(),
-            row.project_path
-                .as_ref()
-                .map_or(Value::Null, |value| json!(value)),
-        );
-    }
-    value
+    json!(AgentSummary {
+        row,
+        kind,
+        metadata: include_session_metadata,
+        no_cost: false,
+    })
 }
 
 pub fn summary_period(row: &UsageSummary) -> &str {

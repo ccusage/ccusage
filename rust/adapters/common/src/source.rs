@@ -1,10 +1,9 @@
 use std::{path::Path, sync::OnceLock};
 
-use serde_json::Value;
-
 use ccusage_core::{
     Diagnostics, LoadedEntry, PricingMap, ReportWindow, Result, UsageSummary,
     cli::{AgentCommandArgs, AgentReportKind, CodexSpeed, SharedArgs, SourceArgs},
+    output::ReportJson,
     summary_period,
 };
 
@@ -329,12 +328,23 @@ pub trait EntrySource: Sync {
         summary_period(row)
     }
 
-    fn report_json(&self, rows: &[UsageSummary], kind: AgentReportKind) -> Value {
-        crate::report::report_json(
+    fn report(&self, rows: Vec<UsageSummary>, kind: AgentReportKind) -> ReportJson {
+        crate::report::for_output(
             rows,
             kind,
             self.descriptor().session == SessionShape::WithActivity,
         )
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    fn report_json(&self, rows: &[UsageSummary], kind: AgentReportKind) -> serde_json::Value {
+        let args = SharedArgs {
+            json: true,
+            ..SharedArgs::default()
+        };
+        let output = ccusage_core::json_output(&args).expect("JSON output requested");
+        serde_json::to_value(output.prepare(self.report(rows.to_vec(), kind)))
+            .expect("convert the focused report to a JSON value")
     }
 
     fn print_table(

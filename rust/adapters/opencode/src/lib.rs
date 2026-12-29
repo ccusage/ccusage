@@ -27,18 +27,16 @@ pub fn print_report(args: &AgentCommandArgs, mut entries: Vec<LoadedEntry>) -> R
     let kind = args.kind;
     let shared = &args.shared;
     filter_loaded_entries_by_date(&mut entries, shared);
-    if let Some(json) = json_output(shared) {
-        return json.print(report_json(
-            &entries,
-            kind,
-            shared.order,
-            args.start_of_week,
-        )?);
-    }
     let mut rows = summarize_entries(&entries, kind, args.start_of_week)?;
+    drop(entries);
     sort_report_rows(&mut rows, kind, shared.order, summary_period, |row| {
         row.total_cost
     });
+    if let Some(json) = json_output(shared) {
+        return json.print(ccusage_adapter_common::report::for_output(
+            rows, kind, false,
+        ));
+    }
     ccusage_adapter_common::report::print_table(
         ccusage_adapter_common::source::EntryDescriptor::standard("opencode", "OpenCode"),
         &rows,

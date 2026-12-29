@@ -218,6 +218,128 @@ fn model_breakdown_json_includes_stored_cost_only_when_present() {
 }
 
 #[test]
+fn empty_sessions_keep_the_totals_when_costs_are_hidden() {
+    let args = SharedArgs {
+        json: true,
+        no_cost: true,
+        ..SharedArgs::default()
+    };
+    let output = json_output(&args).unwrap();
+    let prepared = output.prepare(ReportJson::sessions(vec![], true));
+    assert_eq!(
+        serde_json::to_value(prepared).unwrap(),
+        json!({
+            "sessions": [],
+            "totals": {
+                "inputTokens": 0, "outputTokens": 0, "totalTokens": 0,
+                "cacheCreationTokens": 0, "cacheReadTokens": 0,
+            },
+        })
+    );
+}
+
+#[test]
+fn session_rows_match_the_full_json_tree_on_both_output_routes() {
+    let mut first = summary_with_breakdowns(vec![
+        ModelBreakdown {
+            cache_creation_1h_tokens: Some(0),
+            estimated_pricing: true,
+            stored_cost: Some(0.125),
+            tier_breakdowns: Some(vec![crate::types::TierBreakdown {
+                tier: "priority",
+                input_tokens: 100,
+                ..Default::default()
+            }]),
+            ..breakdown("model-一", false)
+        },
+        breakdown("unknown", true),
+    ]);
+    first.date = None;
+    first.session_id = Some("a \"quoted\" id".into());
+    first.first_activity = Some("2026-01-01T00:00:00.000Z".into());
+    first.project_path = Some("one/two".into());
+    first.message_count = Some(0);
+    first.credits = Some(3.5);
+    first.extra_total_tokens = 17;
+    let second = UsageSummary {
+        session_id: Some("b".into()),
+        models_used: vec![],
+        model_breakdowns: vec![],
+        message_count: None,
+        credits: None,
+        ..first.clone()
+    };
+    let models = json!([{
+        "modelName": "model-一", "inputTokens": 100, "outputTokens": 50,
+        "cacheCreationTokens": 0, "cacheCreation1hTokens": 0, "cacheReadTokens": 0,
+        "cost": 0.25, "estimatedPricing": true, "storedCost": 0.125,
+        "tierBreakdowns": [{
+            "tier": "priority", "inputTokens": 100, "outputTokens": 0,
+            "cacheCreationTokens": 0, "cacheReadTokens": 0,
+        }],
+    }, {
+        "modelName": "unknown", "inputTokens": 100, "outputTokens": 50,
+        "cacheCreationTokens": 0, "cacheReadTokens": 0,
+        "cost": 0.0, "missingPricing": true,
+    }]);
+    assert_eq!(
+        serde_json::to_string(&first.model_breakdowns).unwrap(),
+        serde_json::to_string(&models).unwrap(),
+    );
+    let rows = vec![first, second];
+    for metadata in [false, true] {
+        let mut values = json!([{
+            "sessionId": "a \"quoted\" id", "messageCount": 0, "credits": 3.5,
+            "inputTokens": 100, "outputTokens": 50, "totalTokens": 167,
+            "cacheCreationTokens": 0, "cacheReadTokens": 0, "totalCost": 0.25,
+            "modelsUsed": ["model-一", "unknown"], "modelBreakdowns": models,
+        }, {
+            "sessionId": "b", "inputTokens": 100, "outputTokens": 50, "totalTokens": 167,
+            "cacheCreationTokens": 0, "cacheReadTokens": 0, "totalCost": 0.25,
+            "modelsUsed": [], "modelBreakdowns": [],
+        }]);
+        if metadata {
+            for index in 0..2 {
+                values[index]["firstActivity"] = json!("2026-01-01T00:00:00.000Z");
+                values[index]["lastActivity"] = json!(null);
+                values[index]["projectPath"] = json!("one/two");
+            }
+        }
+        let expected = report_with_totals("sessions", values, totals_json(&rows));
+        for no_cost in [false, true] {
+            for jq in [None, Some(".".to_owned())] {
+                let args = SharedArgs {
+                    json: jq.is_none(),
+                    no_cost,
+                    jq,
+                    ..SharedArgs::default()
+                };
+                let output = || json_output(&args).unwrap();
+                let sessions = output().prepare(ReportJson::sessions(rows.clone(), metadata));
+                let reference = output().prepare(expected.clone());
+                assert_eq!(
+                    serde_json::to_vec(&sessions).unwrap(),
+                    serde_json::to_vec(&reference).unwrap()
+                );
+                assert_eq!(
+                    serde_json::to_vec_pretty(&sessions).unwrap(),
+                    serde_json::to_vec_pretty(&reference).unwrap()
+                );
+                let json = serde_json::to_value(&sessions).unwrap();
+                let first = &json["sessions"][0];
+                assert_eq!(first.get("totalCost").is_none(), no_cost);
+                assert_eq!(first["modelBreakdowns"][0].get("cost").is_none(), no_cost);
+                assert_eq!(
+                    first["modelBreakdowns"][0].get("storedCost").is_none(),
+                    no_cost
+                );
+                assert_eq!(json["totals"].get("totalCost").is_none(), no_cost);
+            }
+        }
+    }
+}
+
+#[test]
 fn ordered_sections_hide_costs_without_losing_notes_or_changing_order() {
     let report = ReportJson::sections(vec![
         ("weekly", json!([{"cost": 2, "totalTokens": 5}])),
