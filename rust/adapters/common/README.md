@@ -116,13 +116,28 @@ partial checkpoints, growth and `VACUUM`. Emptying or deleting the WAL
 requires a committed main file. Replacement installs a committed image
 with an empty WAL. Nothing else changes main-file contents.
 
-Once the initial mtime is at least five seconds old, a content change
-must invalidate the initial device, inode, length, mtime and ctime tuple.
-Once lost, that tuple must never reappear during the read. Merely changing
-it at each write would allow a change from A to B and back to A.
-The proof trusts the order and accuracy of the I/O observations and assumes
-the pages come from the observed file. It does not verify SQLite, the OS,
-network attribute caches or Windows.
+The reader must know that a later write cannot use the initial file's
+timestamp. For a database last modified at least five seconds ago, it
+assumes any content change invalidates the initial device, inode, size,
+mtime and ctime tuple.
+
+Closing the last WAL connection often removes the sidecars just after
+the checkpoint writes the database. For a more recent file on macOS,
+the reader checks the open handle for APFS. A strictly later parent
+directory ctime on the same device shows that the clock has advanced.
+The reader samples the open file again after the directory observation,
+before reading the header. An equal or future directory time, another
+filesystem or a failed observation keeps the normal SQLite connection,
+which may create sidecars.
+
+This second case assumes that a subsequent write to the original file
+gets a ctime at least as recent as the directory sample. A backwards
+clock step can violate that assumption. Other filesystems may also
+assign different timestamp resolutions to files and directories. In both
+cases, once the initial tuple changes it must never reappear during the
+read. The proof trusts the order and accuracy of the I/O observations
+and assumes the pages come from the observed file. It does not verify
+SQLite, filesystem clock behavior, network attribute caches or Windows.
 
 Consider two committed two-page images `00` and `11`. These examples show
 why the checks matter.
@@ -130,19 +145,20 @@ why the checks matter.
 - In rollback mode a paused writer can leave uncommitted `10` in the main
   file with no WAL and unchanged metadata throughout the read.
 - With a non-empty WAL a paused checkpoint can leave the same `10` on disk.
-- Without the age threshold, a commit, checkpoint and truncation can fit
-  inside one timestamp tick. Reading the first page before and the second
-  after gives `01`, with equal versions and an empty WAL at both ends.
+- Without evidence that the tick passed, a commit, checkpoint and
+  truncation can fit inside one timestamp tick. Reading the first page
+  before and the second after gives `01`, with equal versions and an
+  empty WAL at both ends.
 - Without the final version comparison the same crossing works across
   ticks. Comparing only size and times can also miss a replacement with
   a different inode and matching size and times, invalidating the claim
   that the path held one image throughout.
 
 One empty WAL observation anywhere between matching version samples
-suffices for this theorem. Removing just one repeated WAL check or the
-intermediate version comparison still leaves that proof intact. The reader
-keeps these checks to reject unsuitable candidates early and detect new
-WAL activity.
+suffices for this theorem. The version comparison at the start of
+`Database::read` and the extra WAL checks catch changes early. The file
+sample after the directory observation in `Database::find` establishes
+the initial version for a recent database.
 
 ## Build layer
 

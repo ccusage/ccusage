@@ -106,7 +106,7 @@ runCommand "verify-rust"
     verify ${../rust/adapters/common/src/parallel/readers.rs} wake_path_reader
     verify ${../rust/adapters/common/src/sqlite/session.rs} open
     verify ${../rust/adapters/common/src/sqlite/session.rs} count
-    verify_module ${../rust/adapters/common/src/sqlite/settled/decision.rs} 6 eligible empty same preserve prefix one_snapshot
+    verify_module ${../rust/adapters/common/src/sqlite/settled/decision.rs} 7 old_enough eligible empty same preserve prefix one_snapshot
     verify_module ${../rust/crates/ccusage-alloc-counter/src/stats.rs} 6 Stats::record
     verify_module ${../rust/crates/ccusage-core/src/profiler/allocations.rs} 9 AllocationTotals::since AllocationTotals::plus AllocationTotals::record_flush two_flushes_count_once
     verify_module ${../rust/crates/ccusage-json-array/src/selection.rs} 3 empty Selection::record Selection::into_rows

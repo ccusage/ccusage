@@ -561,15 +561,19 @@ mod tests {
         }
 
         fn age(path: &Path) {
+            set_modified(path, SystemTime::now() - Duration::from_secs(60));
+        }
+
+        fn set_modified(path: &Path, time: SystemTime) {
             std::fs::File::options()
                 .write(true)
                 .open(path)
                 .unwrap()
-                .set_modified(SystemTime::now() - Duration::from_secs(60))
+                .set_modified(time)
                 .unwrap();
         }
 
-        fn wal_database(fixture: &Fixture, name: &str) -> PathBuf {
+        fn fresh_wal_database(fixture: &Fixture, name: &str) -> PathBuf {
             let path = fixture.path(name);
             sqlite::open(&path)
                 .unwrap()
@@ -577,6 +581,11 @@ mod tests {
                     "PRAGMA journal_mode = WAL; CREATE TABLE records (value INTEGER); INSERT INTO records VALUES (1)",
                 )
                 .unwrap();
+            path
+        }
+
+        fn wal_database(fixture: &Fixture, name: &str) -> PathBuf {
+            let path = fresh_wal_database(fixture, name);
             age(&path);
             path
         }
@@ -597,6 +606,65 @@ mod tests {
                 .collect::<Vec<_>>();
             names.sort();
             names
+        }
+
+        #[cfg(target_os = "macos")]
+        fn has_apfs_tick(path: &Path) -> bool {
+            use std::os::unix::fs::MetadataExt;
+            let name = rustix::fs::statfs(path).unwrap().f_fstypename;
+            let changed = |p: &Path| {
+                let metadata = std::fs::metadata(p).unwrap();
+                (metadata.ctime(), metadata.ctime_nsec())
+            };
+            name.map(i8::cast_unsigned).starts_with(b"apfs\0")
+                && changed(path) < changed(path.parent().unwrap())
+        }
+
+        #[cfg(not(target_os = "macos"))]
+        fn has_apfs_tick(_: &Path) -> bool {
+            false
+        }
+
+        #[test]
+        fn a_just_closed_wal_database_needs_a_later_apfs_tick_to_skip_sidecars() {
+            let fixture = Fixture::new();
+            let path = fresh_wal_database(&fixture, "recent.db");
+            let eligible = has_apfs_tick(&path);
+            assert_eq!(names(fixture.root()), ["recent.db"]);
+            assert_eq!(
+                super::super::settled::Database::find(&path).is_some(),
+                eligible
+            );
+
+            assert_eq!(read_database(&path, sum), Some(1));
+
+            if eligible {
+                assert_eq!(names(fixture.root()), ["recent.db"]);
+            }
+        }
+
+        #[test]
+        fn only_a_speculative_read_replays_a_fresh_checkpoint() {
+            let fixture = Fixture::new();
+            let path = fresh_wal_database(&fixture, "checkpoint.db");
+            let expected = if has_apfs_tick(&path) {
+                (Some(2), 2)
+            } else {
+                (Some(1), 1)
+            };
+            let reads = AtomicUsize::new(0);
+            let result = read_database(&path, |connection| {
+                let total = sum(connection)?;
+                if reads.fetch_add(1, Ordering::Relaxed) == 0 {
+                    sqlite::open(&path)
+                        .unwrap()
+                        .execute("UPDATE records SET value = 2; PRAGMA wal_checkpoint(TRUNCATE)")
+                        .unwrap();
+                }
+                Ok(total)
+            });
+
+            assert_eq!((result, reads.load(Ordering::Relaxed)), expected);
         }
 
         #[test]
@@ -690,12 +758,7 @@ mod tests {
                 .unwrap()
                 .execute("UPDATE records SET value = 2")
                 .unwrap();
-            std::fs::File::options()
-                .write(true)
-                .open(&other)
-                .unwrap()
-                .set_modified(modified)
-                .unwrap();
+            set_modified(&other, modified);
             let reads = AtomicUsize::new(0);
 
             let total = read_database(&path, |connection| {
@@ -789,7 +852,7 @@ mod tests {
         }
 
         #[test]
-        fn recent_and_rollback_databases_open_normally() {
+        fn rollback_mode_or_an_unconfirmed_clock_requires_a_normal_read() {
             for (mode, aged) in [("WAL", false), ("DELETE", true)] {
                 let fixture = Fixture::new();
                 let path = wal_database(&fixture, "normal.db");
@@ -801,6 +864,8 @@ mod tests {
                     .unwrap();
                 if aged {
                     age(&path);
+                } else {
+                    set_modified(&path, SystemTime::now());
                 }
                 let reads = AtomicUsize::new(0);
 
