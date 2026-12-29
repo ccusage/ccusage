@@ -561,15 +561,19 @@ mod tests {
         }
 
         fn age(path: &Path) {
+            set_modified(path, SystemTime::now() - Duration::from_secs(60));
+        }
+
+        fn set_modified(path: &Path, time: SystemTime) {
             std::fs::File::options()
                 .write(true)
                 .open(path)
                 .unwrap()
-                .set_modified(SystemTime::now() - Duration::from_secs(60))
+                .set_modified(time)
                 .unwrap();
         }
 
-        fn wal_database(fixture: &Fixture, name: &str) -> PathBuf {
+        fn fresh_wal_database(fixture: &Fixture, name: &str) -> PathBuf {
             let path = fixture.path(name);
             sqlite::open(&path)
                 .unwrap()
@@ -577,6 +581,11 @@ mod tests {
                     "PRAGMA journal_mode = WAL; CREATE TABLE records (value INTEGER); INSERT INTO records VALUES (1)",
                 )
                 .unwrap();
+            path
+        }
+
+        fn wal_database(fixture: &Fixture, name: &str) -> PathBuf {
+            let path = fresh_wal_database(fixture, name);
             age(&path);
             path
         }
@@ -597,6 +606,64 @@ mod tests {
                 .collect::<Vec<_>>();
             names.sort();
             names
+        }
+
+        fn check_without_later_tick(path: &Path, wal: bool) -> impl FnOnce(bool) {
+            let idle_at =
+                std::fs::metadata(path).unwrap().modified().unwrap() + Duration::from_secs(5);
+            let eligible = move || wal && SystemTime::now() >= idle_at;
+            let before = eligible();
+            move |speculative| {
+                let after = eligible();
+                assert!(speculative == before || speculative == after);
+            }
+        }
+
+        fn read_during_checkpoint(path: &Path) -> (Option<i64>, usize) {
+            let reads = AtomicUsize::new(0);
+            let result = read_database(path, |connection| {
+                let total = sum(connection)?;
+                if reads.fetch_add(1, Ordering::Relaxed) == 0 {
+                    sqlite::open(path)
+                        .unwrap()
+                        .execute("UPDATE records SET value = 2; PRAGMA wal_checkpoint(TRUNCATE)")
+                        .unwrap();
+                }
+                Ok(total)
+            });
+            (result, reads.into_inner())
+        }
+
+        #[cfg(target_os = "macos")]
+        #[test]
+        fn a_later_apfs_tick_avoids_sidecars_and_replays_a_checkpoint() {
+            let fixture = Fixture::new();
+            let name = rustix::fs::statfs(fixture.root()).unwrap().f_fstypename;
+            if !name.map(i8::cast_unsigned).starts_with(b"apfs\0") {
+                return;
+            }
+            let path = fresh_wal_database(&fixture, "recent.db");
+            std::fs::remove_file(fixture.write_file("advance-parent-ctime", "")).unwrap();
+            assert!(super::super::settled::Database::find(&path).is_some());
+
+            assert_eq!(read_database(&path, sum), Some(1));
+            assert_eq!(names(fixture.root()), ["recent.db"]);
+            assert_eq!(read_during_checkpoint(&path), (Some(2), 2));
+        }
+
+        #[test]
+        fn without_a_later_tick_a_fresh_database_keeps_the_first_read() {
+            let fixture = Fixture::new();
+            let path = fresh_wal_database(&fixture, "checkpoint.db");
+            set_modified(&path, SystemTime::now());
+            let check = check_without_later_tick(&path, true);
+            check(super::super::settled::Database::find(&path).is_some());
+
+            let check = check_without_later_tick(&path, true);
+            let (result, reads) = read_during_checkpoint(&path);
+
+            check(reads == 2);
+            assert!(matches!((result, reads), (Some(1), 1) | (Some(2), 2)));
         }
 
         #[test]
@@ -690,12 +757,7 @@ mod tests {
                 .unwrap()
                 .execute("UPDATE records SET value = 2")
                 .unwrap();
-            std::fs::File::options()
-                .write(true)
-                .open(&other)
-                .unwrap()
-                .set_modified(modified)
-                .unwrap();
+            set_modified(&other, modified);
             let reads = AtomicUsize::new(0);
 
             let total = read_database(&path, |connection| {
@@ -789,7 +851,7 @@ mod tests {
         }
 
         #[test]
-        fn recent_and_rollback_databases_open_normally() {
+        fn rollback_mode_or_an_unconfirmed_clock_requires_a_normal_read() {
             for (mode, aged) in [("WAL", false), ("DELETE", true)] {
                 let fixture = Fixture::new();
                 let path = wal_database(&fixture, "normal.db");
@@ -801,7 +863,10 @@ mod tests {
                     .unwrap();
                 if aged {
                     age(&path);
+                } else {
+                    set_modified(&path, SystemTime::now());
                 }
+                let check = check_without_later_tick(&path, mode == "WAL");
                 let reads = AtomicUsize::new(0);
 
                 let result = read_database(&path, |_| -> Result<(), _> {
@@ -810,7 +875,9 @@ mod tests {
                 });
 
                 assert!(result.is_none());
-                assert_eq!(reads.load(Ordering::Relaxed), 1, "{mode}");
+                let reads = reads.into_inner();
+                check(reads == 2);
+                assert!(matches!(reads, 1 | 2), "{mode}");
             }
         }
 

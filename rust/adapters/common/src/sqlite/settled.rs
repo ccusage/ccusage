@@ -65,6 +65,30 @@ impl Version {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn apfs_directory(file: &std::fs::File, path: &Path, initial: &Version) -> Option<Version> {
+    // NOTE(2026-12-28, #2954): Removing the WAL advances the parent ctime on APFS. Other filesystems can give the directory a finer clock than the database.
+    ccusage_core::profiler::count("io.metadata.volume", 1);
+    let name = rustix::fs::fstatfs(file).ok()?.f_fstypename;
+    if !name.map(i8::cast_unsigned).starts_with(b"apfs\0") {
+        return None;
+    }
+    let parent = Version::of(&ccusage_core::profiler::metadata(path.parent()?).ok()?);
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .ok()?;
+    let observed = (
+        i64::try_from(now.as_secs()).ok()?,
+        i64::from(now.subsec_nanos()),
+    );
+    if parent.changed > observed {
+        return None;
+    }
+    // NOTE(2026-12-28, #2954): The directory time only bounds later writes. Sample the open file again before trusting its header.
+    let current = ccusage_core::profiler::file_metadata(file).ok()?;
+    decision::same(initial, &Version::of(&current)).then_some(parent)
+}
+
 pub(super) struct Database {
     path: PathBuf,
     version: Version,
@@ -80,14 +104,24 @@ impl Database {
             .ok()?;
         let age = SystemTime::now()
             .duration_since(metadata.modified().ok()?)
-            .ok()?;
+            .ok()?
+            .as_secs();
+        let version = Version::of(&metadata);
+        let directory = if decision::old_enough(age) {
+            None
+        } else {
+            #[cfg(not(target_os = "macos"))]
+            return None;
+            #[cfg(target_os = "macos")]
+            Some(apfs_directory(&file, &path, &version)?)
+        };
         let mut header = [0; 20];
         file.read_exact(&mut header).ok()?;
         // NOTE(2026-12-28, #2954): Both file format version bytes are 2 in WAL mode. Only there do uncommitted pages stay out of the main file, so its size and times tell whether a reader can see a half-finished write.
-        let database = decision::eligible(header[18..] == [2, 2], age.as_secs()).then(|| Self {
-            path,
-            version: Version::of(&metadata),
-        })?;
+        if !decision::eligible(header[18..] == [2, 2], age, &version, directory.as_ref()) {
+            return None;
+        }
+        let database = Self { path, version };
         database.has_empty_wal().then_some(database)
     }
 
