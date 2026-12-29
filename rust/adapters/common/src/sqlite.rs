@@ -608,28 +608,10 @@ mod tests {
             names
         }
 
-        #[cfg(target_os = "macos")]
-        fn has_apfs_tick(path: &Path) -> bool {
-            use std::os::unix::fs::MetadataExt;
-            let name = rustix::fs::statfs(path).unwrap().f_fstypename;
-            let changed = |p: &Path| {
-                let metadata = std::fs::metadata(p).unwrap();
-                (metadata.ctime(), metadata.ctime_nsec())
-            };
-            name.map(i8::cast_unsigned).starts_with(b"apfs\0")
-                && changed(path) < changed(path.parent().unwrap())
-        }
-
-        #[cfg(not(target_os = "macos"))]
-        fn has_apfs_tick(_: &Path) -> bool {
-            false
-        }
-
-        fn check_read_path(path: &Path, wal: bool) -> impl FnOnce(bool) {
-            let tick = wal && has_apfs_tick(path);
+        fn check_without_later_tick(path: &Path, wal: bool) -> impl FnOnce(bool) {
             let idle_at =
                 std::fs::metadata(path).unwrap().modified().unwrap() + Duration::from_secs(5);
-            let eligible = move || wal && (tick || SystemTime::now() >= idle_at);
+            let eligible = move || wal && SystemTime::now() >= idle_at;
             let before = eligible();
             move |speculative| {
                 let after = eligible();
@@ -637,40 +619,49 @@ mod tests {
             }
         }
 
-        #[test]
-        fn a_just_closed_wal_database_needs_a_later_apfs_tick_to_skip_sidecars() {
-            let fixture = Fixture::new();
-            let path = fresh_wal_database(&fixture, "recent.db");
-            assert_eq!(names(fixture.root()), ["recent.db"]);
-            let check = check_read_path(&path, true);
-            let eligible = super::super::settled::Database::find(&path).is_some();
-            check(eligible);
-
-            assert_eq!(read_database(&path, sum), Some(1));
-
-            if eligible {
-                assert_eq!(names(fixture.root()), ["recent.db"]);
-            }
-        }
-
-        #[test]
-        fn only_a_speculative_read_replays_a_fresh_checkpoint() {
-            let fixture = Fixture::new();
-            let path = fresh_wal_database(&fixture, "checkpoint.db");
-            let check = check_read_path(&path, true);
+        fn read_during_checkpoint(path: &Path) -> (Option<i64>, usize) {
             let reads = AtomicUsize::new(0);
-            let result = read_database(&path, |connection| {
+            let result = read_database(path, |connection| {
                 let total = sum(connection)?;
                 if reads.fetch_add(1, Ordering::Relaxed) == 0 {
-                    sqlite::open(&path)
+                    sqlite::open(path)
                         .unwrap()
                         .execute("UPDATE records SET value = 2; PRAGMA wal_checkpoint(TRUNCATE)")
                         .unwrap();
                 }
                 Ok(total)
             });
+            (result, reads.into_inner())
+        }
 
-            let reads = reads.into_inner();
+        #[cfg(target_os = "macos")]
+        #[test]
+        fn a_later_apfs_tick_avoids_sidecars_and_replays_a_checkpoint() {
+            let fixture = Fixture::new();
+            let name = rustix::fs::statfs(fixture.root()).unwrap().f_fstypename;
+            if !name.map(i8::cast_unsigned).starts_with(b"apfs\0") {
+                return;
+            }
+            let path = fresh_wal_database(&fixture, "recent.db");
+            std::fs::remove_file(fixture.write_file("advance-parent-ctime", "")).unwrap();
+            assert!(super::super::settled::Database::find(&path).is_some());
+
+            assert_eq!(read_database(&path, sum), Some(1));
+            assert_eq!(names(fixture.root()), ["recent.db"]);
+            assert_eq!(read_during_checkpoint(&path), (Some(2), 2));
+        }
+
+        #[test]
+        fn without_a_later_tick_a_fresh_database_keeps_the_first_read() {
+            let fixture = Fixture::new();
+            let path = fresh_wal_database(&fixture, "checkpoint.db");
+            set_modified(&path, SystemTime::now());
+            let check = check_without_later_tick(&path, true);
+            check(super::super::settled::Database::find(&path).is_some());
+
+            let check = check_without_later_tick(&path, true);
+            let (result, reads) = read_during_checkpoint(&path);
+
             check(reads == 2);
             assert!(matches!((result, reads), (Some(1), 1) | (Some(2), 2)));
         }
@@ -875,7 +866,7 @@ mod tests {
                 } else {
                     set_modified(&path, SystemTime::now());
                 }
-                let check = check_read_path(&path, mode == "WAL");
+                let check = check_without_later_tick(&path, mode == "WAL");
                 let reads = AtomicUsize::new(0);
 
                 let result = read_database(&path, |_| -> Result<(), _> {
