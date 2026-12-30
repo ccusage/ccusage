@@ -177,8 +177,8 @@ catalogs:
       specifier: ^1.8.2
       version: 1.8.2
     vitepress-plugin-llms:
-      specifier: ^1.15.0
-      version: 1.15.0
+      specifier: ^1.16.0
+      version: 1.16.0
     vue:
       specifier: 3.5.48
       version: 3.5.48
@@ -272,7 +272,7 @@ importers:
         version: 1.8.2(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
       vitepress-plugin-llms:
         specifier: catalog:docs
-        version: 1.15.0(supports-color@10.2.2)
+        version: 1.16.0(supports-color@10.2.2)
       vue:
         specifier: catalog:docs
         version: 3.5.48
@@ -3335,8 +3335,8 @@ packages:
       vite:
         optional: true
 
-  vitepress-plugin-llms@1.15.0:
-    resolution: {integrity: sha512-WuYhR+WCNJSwSlZFdkisS94/7o1Tt+DSngUgq65zxCDM7CroquAGzuNl3BQhAaXno2uoBTmjzDD47LzRwsFhww==}
+  vitepress-plugin-llms@1.16.0:
+    resolution: {integrity: sha512-T5kqG6ANrzitqMOu7Sl5oAx6K9MNM2KlnafGISPp2YRVkBXC2WQkC/Nhw4aYJWtfk75W/2TjeX4HB41MWoyd/A==}
     engines: {node: '>=18'}
 
   vitepress@2.0.0-alpha.21:
@@ -6001,7 +6001,7 @@ snapshots:
     optionalDependencies:
       vite: 8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)
 
-  vitepress-plugin-llms@1.15.0(supports-color@10.2.2):
+  vitepress-plugin-llms@1.16.0(supports-color@10.2.2):
     dependencies:
       '@11ty/gray-matter': 3.0.0
       markdown-it: 14.3.3
