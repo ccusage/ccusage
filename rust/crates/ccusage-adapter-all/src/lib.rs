@@ -77,6 +77,7 @@ fn report_runner(agent: StandardAgent) -> fn(AgentCommandArgs) -> Result<()> {
 }
 
 pub fn run(args: AgentCommandArgs) -> Result<()> {
+    let started = std::time::Instant::now();
     let kind = args.kind;
     let shared = args.shared;
     let sources = args.sources;
@@ -86,9 +87,10 @@ pub fn run(args: AgentCommandArgs) -> Result<()> {
         .get("claude")
         .is_some_and(|source| source.options.claude_project.is_some())
         .then_some("The project filter applies only to Claude Code usage.");
-    if let Some(sections) = args.sections {
+    let (diagnostics, elapsed) = if let Some(sections) = args.sections {
         let sections = requested_sections(kind, sections);
         let result = loader::load_sections(&sections, &shared, &sources, start_of_week)?;
+        let elapsed = started.elapsed();
         emit_diagnostics(&result.diagnostics, &shared, &sources);
         if let Some(json) = json_output(&shared) {
             return json.print(report::sections_report_json(
@@ -106,8 +108,10 @@ pub fn run(args: AgentCommandArgs) -> Result<()> {
                 result.detected_agents_for(*section_kind),
             )?;
         }
+        (result.diagnostics, elapsed)
     } else {
         let result = loader::load_rows(kind, &shared, &sources, start_of_week)?;
+        let elapsed = started.elapsed();
         emit_diagnostics(&result.diagnostics, &shared, &sources);
         if let Some(json) = json_output(&shared) {
             let mut output = report::report_json_with_agents(&result.rows, kind, include_agents);
@@ -117,28 +121,52 @@ pub fn run(args: AgentCommandArgs) -> Result<()> {
             return json.print(output);
         }
         report::print_table(&result.rows, kind, &shared, &result.detected_agents)?;
-    }
+        (result.diagnostics, elapsed)
+    };
     if let Some(note) = note {
         ccusage_core::errln!("INFO  {note}");
     }
+    print_scan_footers(&shared, &diagnostics, elapsed);
     Ok(())
 }
 
+fn print_scan_footers<'a>(
+    shared: &cli::SharedArgs,
+    diagnostics: impl IntoIterator<Item = &'a Diagnostics>,
+    elapsed: std::time::Duration,
+) {
+    let sources = diagnostics
+        .into_iter()
+        .map(|diagnostics| (report::agent_label(diagnostics.source()), diagnostics))
+        .collect::<Vec<_>>();
+    ccusage_core::print_scan_footers(shared, &sources, elapsed);
+}
+
 fn run_opencode(args: AgentCommandArgs) -> Result<()> {
+    let started = std::time::Instant::now();
+    let diagnostics = Diagnostics::new("opencode");
     let (entries, claude_diagnostics) = loader::load_opencode_entries(
         &args.shared,
         args.kind,
         args.include_claude_agent,
         args.sources.get("claude"),
+        &diagnostics,
     )?;
-    if let Some(diagnostics) = claude_diagnostics {
+    let elapsed = started.elapsed();
+    if let Some(diagnostics) = &claude_diagnostics {
         diagnostics.emit(
             args.sources
                 .get("claude")
                 .map_or(args.shared.debug, |source| source.shared.debug),
         );
     }
-    adapter::opencode::print_report(&args, entries)
+    adapter::opencode::print_report(&args, entries)?;
+    print_scan_footers(
+        &args.shared,
+        std::iter::once(&diagnostics).chain(&claude_diagnostics),
+        elapsed,
+    );
+    Ok(())
 }
 
 fn emit_diagnostics(

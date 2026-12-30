@@ -18,7 +18,7 @@ pub(crate) fn load_entries_with_context(cx: &LoadContext<'_>) -> Result<Vec<Load
     cx.stale_logs().retain_files(&mut files);
     // NOTE(2026-12-26): Model lookup can scan a much larger sidecar. Splitting by settings size would serialize those reads.
     let mut parsed = map_parallel(&files, cx.shared.single_thread, Split::ByCount, |path| {
-        load_settings_file(path).unwrap_or_else(|error| {
+        load_settings_file(path, cx.diagnostics).unwrap_or_else(|error| {
             error.record(path, cx.diagnostics);
             None
         })
@@ -133,9 +133,12 @@ mod tests {
         let fixture = fs_fixture!({
             "session.settings.json": r#"{"model":"gpt-5","providerLockTimestamp":"2026-05-01T01:02:03Z","tokenUsage":{"totalTokens":456}}"#,
         });
-        let parsed = load_settings_file(&fixture.path("session.settings.json"))
-            .unwrap()
-            .unwrap();
+        let parsed = load_settings_file(
+            &fixture.path("session.settings.json"),
+            &Diagnostics::new("droid"),
+        )
+        .unwrap()
+        .unwrap();
         let mut prices = DroidPrices::new(ccusage_core::cost::PriceTable::Calculate(&pricing));
         let entry = to_loaded_entry(parsed, &JiffTimeZone::UTC, &mut prices);
 

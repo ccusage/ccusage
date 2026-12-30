@@ -1,6 +1,6 @@
 ---
 source: crates/ccusage-cli-parser/src/tests/help.rs
-expression: "help_text_for_args(&[\"ccusage\".to_string(), \"codex\".to_string(),\n\"daily\".to_string(),])"
+expression: "help_text_for_args(&[\"codex\".to_string(), \"daily\".to_string(),])"
 ---
 Show Codex token usage grouped by day
 
@@ -17,6 +17,7 @@ OPTIONS:
   --speed [speed]                      Cost speed tier: auto uses recorded settings, then Codex config.toml; use standard, flex, or fast to override (default: auto, choices: auto | standard | flex | fast)
   --compact                            Force compact table layout for narrow terminals (default: false)
   --no-cost                            Hide cost information in table and JSON output (default: false)
+  --stats                              Show per-agent scan statistics (files, skipped, size, time) (default: false)
   --color                              Enable colored output. FORCE_COLOR=1 has the same effect. (default: auto)
   --no-color                           Disable colored output. NO_COLOR=1 has the same effect. (default: auto)
   --config <config>                    Path to configuration file (default: auto-discovery)

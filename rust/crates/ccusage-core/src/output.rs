@@ -1,5 +1,6 @@
 mod format;
 mod json;
+mod scan_stats;
 mod table;
 mod warnings;
 
@@ -10,6 +11,7 @@ pub use json::{
     report_with_totals, summary_period, totals_json,
 };
 pub(crate) use json::{estimated_models, unpriced_models};
+pub use scan_stats::{print_scan_footer, print_scan_footers};
 pub use table::{
     UsageTableOptions, first_column, print_usage_table, print_usage_table_with_options,
     should_use_compact_layout,

@@ -1,11 +1,13 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
+    hash::BuildHasher,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
 };
 
-use crate::{cli::SharedArgs, log_level, output::sanitize_terminal_text};
+use crate::{cli::SharedArgs, fast::FxHashMap, log_level, output::sanitize_terminal_text};
 
 const SAMPLES_PER_KIND: usize = 5;
 
@@ -228,11 +230,45 @@ impl Tally {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct ScanStats {
+    pub(crate) files_scanned: u64,
+    pub(crate) bytes_scanned: u64,
+    pub(crate) files_skipped: u64,
+    pub(crate) elapsed: Duration,
+}
+
+#[derive(Clone, Copy)]
+enum LogFate {
+    Skipped,
+    Scanned(u64),
+}
+
 #[derive(Default)]
 struct State {
     notes: BTreeMap<PathBuf, String>,
     tallies: [Tally; SkipKind::ALL.len()],
     skipped_stale: bool,
+    // NOTE(2026-12-30): One report can open a file several times, such as a fork's first line and then its replay. Hashed paths count it once without storing a path for every file.
+    logs: FxHashMap<u64, LogFate>,
+    elapsed: Duration,
+}
+
+impl State {
+    fn settle(&mut self, log: u64, fate: LogFate) {
+        match fate {
+            LogFate::Skipped => {
+                self.logs.entry(log).or_insert(fate);
+            }
+            LogFate::Scanned(_) => {
+                self.logs.insert(log, fate);
+            }
+        }
+    }
+}
+
+fn log_key(path: &Path) -> u64 {
+    rustc_hash::FxBuildHasher.hash_one(path.as_os_str())
 }
 
 fn sample_order(left: &Skip, right: &Skip) -> std::cmp::Ordering {
@@ -297,6 +333,34 @@ impl Diagnostics {
         tally.sample(skip);
     }
 
+    /// Records that the source read a log of this size. Reading it again counts it once.
+    pub fn record_scanned_file(&self, path: &Path, bytes: u64) {
+        self.state().settle(log_key(path), LogFate::Scanned(bytes));
+    }
+
+    /// Adds to the time the source spent loading its logs.
+    pub fn record_elapsed(&self, elapsed: Duration) {
+        self.state().elapsed += elapsed;
+    }
+
+    pub(crate) fn scan_stats(&self) -> ScanStats {
+        let state = self.state();
+        let mut stats = ScanStats {
+            elapsed: state.elapsed,
+            ..ScanStats::default()
+        };
+        for fate in state.logs.values() {
+            match fate {
+                LogFate::Skipped => stats.files_skipped += 1,
+                LogFate::Scanned(bytes) => {
+                    stats.files_scanned += 1;
+                    stats.bytes_scanned = stats.bytes_scanned.saturating_add(*bytes);
+                }
+            }
+        }
+        stats
+    }
+
     /// Records an observation shown only in debug output without counting a skip.
     pub fn debug_note(&self, unit: &Path, note: impl Into<String>) {
         self.state()
@@ -323,11 +387,18 @@ impl Diagnostics {
             tally.merge(other);
         }
         state.skipped_stale |= other.skipped_stale;
+        for (log, fate) in &other.logs {
+            state.settle(*log, *fate);
+        }
+        state.elapsed += other.elapsed;
     }
 
     /// Records that the source skipped a log last changed before the report window.
-    pub fn skip_stale(&self) {
-        self.state().skipped_stale = true;
+    /// The log counts as scanned instead if the source reads it after all.
+    pub fn skip_stale(&self, path: &Path) {
+        let mut state = self.state();
+        state.skipped_stale = true;
+        state.settle(log_key(path), LogFate::Skipped);
     }
 
     /// Reports whether the source skipped any log last changed before the report window.

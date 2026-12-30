@@ -6,9 +6,7 @@ use ccusage_adapter_common::{
 use ccusage_core::Diagnostics;
 use ccusage_core::{Result, progress::UsageLoadAgent};
 
-use crate::{
-    has_data, loader::load_entries_with_native_sessions_with_diagnostics, summarize_entries,
-};
+use crate::{has_data, loader::load_entries_with_native_sessions, summarize_entries};
 
 pub struct OpenCode;
 
@@ -52,12 +50,14 @@ fn load_rows<T>(
     resolve: impl FnOnce(Option<NativeSessions>) -> Result<(T, ClaudeCounted)>,
 ) -> Result<(T, LoadedRows)> {
     let diagnostics = Diagnostics::new("opencode");
-    let linked = load_entries_with_native_sessions_with_diagnostics(
+    let started = std::time::Instant::now();
+    let linked = load_entries_with_native_sessions(
         request.shared,
         request.kind.report_kind(),
         ProgressOwner::Caller,
         &diagnostics,
     )?;
+    diagnostics.record_elapsed(started.elapsed());
     let detected = !linked.is_empty() || has_data();
     let sessions = native_sessions(&linked);
     let (other, counted) = resolve((!sessions.is_empty()).then_some(sessions))?;

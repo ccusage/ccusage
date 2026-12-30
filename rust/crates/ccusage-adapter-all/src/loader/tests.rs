@@ -308,11 +308,23 @@ fn focused_opencode_claims_use_the_claude_source_timezone() {
             },
             ..SourceArgs::default()
         };
-        let (entries, _) =
-            load_opencode_entries(&shared, AgentReportKind::Daily, false, Some(&source)).unwrap();
+        let (entries, _) = load_opencode_entries(
+            &shared,
+            AgentReportKind::Daily,
+            false,
+            Some(&source),
+            &Diagnostics::new("opencode"),
+        )
+        .unwrap();
         assert_eq!(entries.len(), 1);
-        let (entries, _) =
-            load_opencode_entries(&shared, AgentReportKind::Daily, false, None).unwrap();
+        let (entries, _) = load_opencode_entries(
+            &shared,
+            AgentReportKind::Daily,
+            false,
+            None,
+            &Diagnostics::new("opencode"),
+        )
+        .unwrap();
         assert!(entries.is_empty());
     })
 }

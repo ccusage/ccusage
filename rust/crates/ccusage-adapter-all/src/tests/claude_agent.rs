@@ -199,8 +199,14 @@ fn unbounded_claims_follow_recorded_ids_even_when_the_file_stem_differs() {
         };
         let sources = BTreeMap::from([("claude".to_string(), source.clone())]);
         for kind in [AgentReportKind::Daily, AgentReportKind::Session] {
-            let (focused, _) =
-                loader::load_opencode_entries(&shared, kind, false, Some(&source)).unwrap();
+            let (focused, _) = loader::load_opencode_entries(
+                &shared,
+                kind,
+                false,
+                Some(&source),
+                &Diagnostics::new("opencode"),
+            )
+            .unwrap();
             assert_eq!(focused.len(), 1, "{kind:?}");
             assert_eq!(focused[0].usage.input_tokens, 7, "{kind:?}");
             assert_eq!(
@@ -217,8 +223,14 @@ fn focused_opencode_input(
     kind: AgentReportKind,
     include_claude_agent: bool,
 ) -> u64 {
-    let (mut entries, _) =
-        loader::load_opencode_entries(shared, kind, include_claude_agent, None).unwrap();
+    let (mut entries, _) = loader::load_opencode_entries(
+        shared,
+        kind,
+        include_claude_agent,
+        None,
+        &Diagnostics::new("opencode"),
+    )
+    .unwrap();
     filter_loaded_entries_by_date(&mut entries, shared);
     entries.iter().map(|entry| entry.usage.input_tokens).sum()
 }
@@ -309,8 +321,14 @@ fn focused_opencode_claims_respect_the_claude_window_across_projects() {
                 AgentReportKind::Monthly,
                 AgentReportKind::Session,
             ] {
-                let (entries, _) =
-                    loader::load_opencode_entries(&shared, kind, false, Some(&source)).unwrap();
+                let (entries, _) = loader::load_opencode_entries(
+                    &shared,
+                    kind,
+                    false,
+                    Some(&source),
+                    &Diagnostics::new("opencode"),
+                )
+                .unwrap();
                 assert_eq!(
                     entries
                         .iter()
@@ -335,10 +353,22 @@ fn focused_opencode_reports_what_the_claude_cross_check_skipped() {
     claude_opencode_env(&fixture, fixture.path("claude").into_os_string()).run(|| {
         let shared = claude_agent_shared("20990101", "20990103");
 
-        let (_, claude_diagnostics) =
-            loader::load_opencode_entries(&shared, AgentReportKind::Daily, false, None).unwrap();
-        let (_, included) =
-            loader::load_opencode_entries(&shared, AgentReportKind::Daily, true, None).unwrap();
+        let (_, claude_diagnostics) = loader::load_opencode_entries(
+            &shared,
+            AgentReportKind::Daily,
+            false,
+            None,
+            &Diagnostics::new("opencode"),
+        )
+        .unwrap();
+        let (_, included) = loader::load_opencode_entries(
+            &shared,
+            AgentReportKind::Daily,
+            true,
+            None,
+            &Diagnostics::new("opencode"),
+        )
+        .unwrap();
 
         assert_eq!(
             claude_diagnostics.unwrap().warnings(&shared),
@@ -426,7 +456,14 @@ fn focused_opencode_reports_fail_like_unified_reports_on_claude_errors() {
 
         for kind in [AgentReportKind::Daily, AgentReportKind::Session] {
             assert!(
-                loader::load_opencode_entries(&shared, kind, false, None).is_err(),
+                loader::load_opencode_entries(
+                    &shared,
+                    kind,
+                    false,
+                    None,
+                    &Diagnostics::new("opencode")
+                )
+                .is_err(),
                 "{kind:?}"
             );
             assert!(
@@ -434,7 +471,14 @@ fn focused_opencode_reports_fail_like_unified_reports_on_claude_errors() {
                 "{kind:?}"
             );
             assert!(
-                loader::load_opencode_entries(&shared, kind, true, None).is_ok(),
+                loader::load_opencode_entries(
+                    &shared,
+                    kind,
+                    true,
+                    None,
+                    &Diagnostics::new("opencode")
+                )
+                .is_ok(),
                 "{kind:?}"
             );
         }
@@ -780,9 +824,23 @@ fn a_claude_agent_turn_before_until_does_not_borrow_next_days_usage() {
                 0,
                 "{kind:?}"
             );
-            let (entries, _) = loader::load_opencode_entries(&shared, kind, false, None).unwrap();
+            let (entries, _) = loader::load_opencode_entries(
+                &shared,
+                kind,
+                false,
+                None,
+                &Diagnostics::new("opencode"),
+            )
+            .unwrap();
             assert!(entries.is_empty(), "{kind:?}");
-            let (entries, _) = loader::load_opencode_entries(&shared, kind, true, None).unwrap();
+            let (entries, _) = loader::load_opencode_entries(
+                &shared,
+                kind,
+                true,
+                None,
+                &Diagnostics::new("opencode"),
+            )
+            .unwrap();
             assert_eq!(entries.len(), 1, "{kind:?}");
         }
     })
@@ -831,8 +889,14 @@ fn native_claims_widen_by_calendar_days_across_months_and_clock_changes() {
                     0,
                     "{timezone} {kind:?}"
                 );
-                let (entries, _) =
-                    loader::load_opencode_entries(&shared, kind, false, None).unwrap();
+                let (entries, _) = loader::load_opencode_entries(
+                    &shared,
+                    kind,
+                    false,
+                    None,
+                    &Diagnostics::new("opencode"),
+                )
+                .unwrap();
                 assert!(entries.is_empty(), "{timezone} {kind:?}");
             }
         })
@@ -867,7 +931,14 @@ fn native_claims_keep_turns_when_claude_usage_is_beyond_the_one_day_margin() {
                 7,
                 "{kind:?}"
             );
-            let (entries, _) = loader::load_opencode_entries(&shared, kind, false, None).unwrap();
+            let (entries, _) = loader::load_opencode_entries(
+                &shared,
+                kind,
+                false,
+                None,
+                &Diagnostics::new("opencode"),
+            )
+            .unwrap();
             assert_eq!(entries.len(), 1, "{kind:?}");
         }
     })

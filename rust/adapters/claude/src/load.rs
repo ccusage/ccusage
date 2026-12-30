@@ -101,14 +101,24 @@ impl<E: dedupe::DedupEntry> DedupedEntries<E> {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn load_entries_since(
     shared: &SharedArgs,
     project_filter: Option<&str>,
 ) -> Result<Vec<ClaudeEntry>> {
+    load_entries_since_with_report_diagnostics(shared, project_filter).map(|(entries, _)| entries)
+}
+
+pub(crate) fn load_entries_since_with_report_diagnostics(
+    shared: &SharedArgs,
+    project_filter: Option<&str>,
+) -> Result<(Vec<ClaudeEntry>, Diagnostics)> {
     let diagnostics = Diagnostics::new("claude");
+    let started = std::time::Instant::now();
     let entries = load_entries_since_with_diagnostics(shared, project_filter, &diagnostics)?;
+    diagnostics.record_elapsed(started.elapsed());
     diagnostics.emit(shared.debug);
-    Ok(entries)
+    Ok((entries, diagnostics))
 }
 
 fn load_entries_since_with_diagnostics(
@@ -122,12 +132,23 @@ fn load_entries_since_with_diagnostics(
     .map(|deduped| deduped.entries)
 }
 
+#[cfg(test)]
 pub(crate) fn load_daily_summaries(
     shared: &SharedArgs,
     project_filter: Option<&str>,
     group_by_project: bool,
 ) -> Result<Vec<UsageSummary>> {
+    load_daily_summaries_with_diagnostics(shared, project_filter, group_by_project)
+        .map(|(rows, _)| rows)
+}
+
+pub(crate) fn load_daily_summaries_with_diagnostics(
+    shared: &SharedArgs,
+    project_filter: Option<&str>,
+    group_by_project: bool,
+) -> Result<(Vec<UsageSummary>, Diagnostics)> {
     let diagnostics = Diagnostics::new("claude");
+    let started = std::time::Instant::now();
     let mut files = daily::DailyFiles::default();
     let daily =
         progress::track_usage_load(progress::UsageLoadAgent("Claude"), shared.json, || {
@@ -138,8 +159,9 @@ pub(crate) fn load_daily_summaries(
                 &diagnostics,
             )
         })?;
+    diagnostics.record_elapsed(started.elapsed());
     diagnostics.emit(shared.debug);
-    Ok(daily.summaries(group_by_project, None))
+    Ok((daily.summaries(group_by_project, None), diagnostics))
 }
 
 pub(crate) type MainThreadSessions = HashSet<Arc<str>>;
@@ -262,19 +284,29 @@ fn load_entries_inner(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn load_block_entries(
     shared: &SharedArgs,
     project_filter: Option<&str>,
 ) -> Result<Vec<daily::BlockEntry>> {
+    load_block_entries_with_diagnostics(shared, project_filter).map(|(entries, _)| entries)
+}
+
+pub(crate) fn load_block_entries_with_diagnostics(
+    shared: &SharedArgs,
+    project_filter: Option<&str>,
+) -> Result<(Vec<daily::BlockEntry>, Diagnostics)> {
     let diagnostics = Diagnostics::new("claude");
+    let started = std::time::Instant::now();
     let entries = read_block_entries(
         shared,
         project_filter,
         daily::BlockView::Report,
         &diagnostics,
     )?;
+    diagnostics.record_elapsed(started.elapsed());
     diagnostics.emit(shared.debug);
-    Ok(entries)
+    Ok((entries, diagnostics))
 }
 
 pub(crate) fn read_block_entries(

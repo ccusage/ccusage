@@ -314,6 +314,7 @@ fn assert_outcome(scope: &str, root: &Path, case: &Case, outcome: Outcome) {
         stdout,
         stderr,
     } = outcome;
+    let stderr = redact_scan_elapsed(&stderr);
     let rendered = format!("exit: {exit}\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}");
 
     let mut settings = insta::Settings::clone_current();
@@ -339,6 +340,22 @@ fn assert_outcome(scope: &str, root: &Path, case: &Case, outcome: Outcome) {
             rendered
         );
     });
+}
+
+fn redact_scan_elapsed(text: &str) -> String {
+    text.lines()
+        .map(|line| {
+            if line.starts_with("Scanned ")
+                && let Some((prefix, _)) = line.rsplit_once(" in ")
+            {
+                format!("{prefix} in [TIME]")
+            } else {
+                line.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + if text.ends_with('\n') { "\n" } else { "" }
 }
 
 fn redact_root(root: &Path, text: &str) -> String {

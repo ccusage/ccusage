@@ -108,6 +108,7 @@ fn schema_option_sets_expose_expected_keys() {
         "pricingOverrides",
         "since",
         "singleThread",
+        "stats",
         "timezone",
         "until",
     ];

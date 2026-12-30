@@ -180,6 +180,12 @@
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -353,6 +359,12 @@
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -524,6 +536,12 @@
 											"default": false,
 											"description": "Disable parallel file processing.",
 											"markdownDescription": "Disable parallel file processing.",
+											"type": "boolean"
+										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
 											"type": "boolean"
 										},
 										"timezone": {
@@ -714,6 +732,12 @@
 											"markdownDescription": "First day of week for weekly grouping.",
 											"type": "string"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -903,6 +927,12 @@
 									],
 									"markdownDescription": "First day of week for weekly grouping.",
 									"type": "string"
+								},
+								"stats": {
+									"default": false,
+									"description": "Show per-agent scan statistics (files, skipped, size, time).",
+									"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+									"type": "boolean"
 								},
 								"timezone": {
 									"description": "Timezone for date grouping (IANA).",
@@ -1088,6 +1118,12 @@
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -1261,6 +1297,12 @@
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -1432,6 +1474,12 @@
 											"default": false,
 											"description": "Disable parallel file processing.",
 											"markdownDescription": "Disable parallel file processing.",
+											"type": "boolean"
+										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
 											"type": "boolean"
 										},
 										"timezone": {
@@ -1622,6 +1670,12 @@
 											"markdownDescription": "First day of week for weekly grouping.",
 											"type": "string"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -1811,6 +1865,12 @@
 									],
 									"markdownDescription": "First day of week for weekly grouping.",
 									"type": "string"
+								},
+								"stats": {
+									"default": false,
+									"description": "Show per-agent scan statistics (files, skipped, size, time).",
+									"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+									"type": "boolean"
 								},
 								"timezone": {
 									"description": "Timezone for date grouping (IANA).",
@@ -2018,6 +2078,12 @@
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -2221,6 +2287,12 @@
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -2399,6 +2471,12 @@
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -2574,6 +2652,12 @@
 											"default": false,
 											"description": "Disable parallel file processing.",
 											"markdownDescription": "Disable parallel file processing.",
+											"type": "boolean"
+										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
 											"type": "boolean"
 										},
 										"timezone": {
@@ -2916,6 +3000,12 @@
 											"markdownDescription": "First day of week for weekly grouping.",
 											"type": "string"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -3188,6 +3278,12 @@
 									"markdownDescription": "First day of week for weekly grouping.",
 									"type": "string"
 								},
+								"stats": {
+									"default": false,
+									"description": "Show per-agent scan statistics (files, skipped, size, time).",
+									"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+									"type": "boolean"
+								},
 								"timezone": {
 									"description": "Timezone for date grouping (IANA).",
 									"markdownDescription": "Timezone for date grouping (IANA).",
@@ -3394,6 +3490,12 @@
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -3567,6 +3669,12 @@
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -3738,6 +3846,12 @@
 											"default": false,
 											"description": "Disable parallel file processing.",
 											"markdownDescription": "Disable parallel file processing.",
+											"type": "boolean"
+										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
 											"type": "boolean"
 										},
 										"timezone": {
@@ -3928,6 +4042,12 @@
 											"markdownDescription": "First day of week for weekly grouping.",
 											"type": "string"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -4117,6 +4237,12 @@
 									],
 									"markdownDescription": "First day of week for weekly grouping.",
 									"type": "string"
+								},
+								"stats": {
+									"default": false,
+									"description": "Show per-agent scan statistics (files, skipped, size, time).",
+									"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+									"type": "boolean"
 								},
 								"timezone": {
 									"description": "Timezone for date grouping (IANA).",
@@ -4302,6 +4428,12 @@
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -4475,6 +4607,12 @@
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -4646,6 +4784,12 @@
 											"default": false,
 											"description": "Disable parallel file processing.",
 											"markdownDescription": "Disable parallel file processing.",
+											"type": "boolean"
+										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
 											"type": "boolean"
 										},
 										"timezone": {
@@ -4836,6 +4980,12 @@
 											"markdownDescription": "First day of week for weekly grouping.",
 											"type": "string"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -5025,6 +5175,12 @@
 									],
 									"markdownDescription": "First day of week for weekly grouping.",
 									"type": "string"
+								},
+								"stats": {
+									"default": false,
+									"description": "Show per-agent scan statistics (files, skipped, size, time).",
+									"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+									"type": "boolean"
 								},
 								"timezone": {
 									"description": "Timezone for date grouping (IANA).",
@@ -5217,6 +5373,12 @@
 											"markdownDescription": "Codex speed normalization strategy.",
 											"type": "string"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -5397,6 +5559,12 @@
 											"markdownDescription": "Codex speed normalization strategy.",
 											"type": "string"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -5576,6 +5744,12 @@
 											"enum": ["auto", "standard", "fast", "flex"],
 											"markdownDescription": "Codex speed normalization strategy.",
 											"type": "string"
+										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
 										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
@@ -5878,6 +6052,12 @@
 											"markdownDescription": "First day of week for weekly grouping.",
 											"type": "string"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -6073,6 +6253,12 @@
 									],
 									"markdownDescription": "First day of week for weekly grouping.",
 									"type": "string"
+								},
+								"stats": {
+									"default": false,
+									"description": "Show per-agent scan statistics (files, skipped, size, time).",
+									"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+									"type": "boolean"
 								},
 								"timezone": {
 									"description": "Timezone for date grouping (IANA).",
@@ -6323,6 +6509,12 @@
 									"default": false,
 									"description": "Disable parallel file processing.",
 									"markdownDescription": "Disable parallel file processing.",
+									"type": "boolean"
+								},
+								"stats": {
+									"default": false,
+									"description": "Show per-agent scan statistics (files, skipped, size, time).",
+									"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
 									"type": "boolean"
 								},
 								"timezone": {
@@ -6663,6 +6855,12 @@
 									"default": false,
 									"description": "Disable parallel file processing.",
 									"markdownDescription": "Disable parallel file processing.",
+									"type": "boolean"
+								},
+								"stats": {
+									"default": false,
+									"description": "Show per-agent scan statistics (files, skipped, size, time).",
+									"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
 									"type": "boolean"
 								},
 								"timezone": {
@@ -7034,6 +7232,12 @@
 									"markdownDescription": "Disable parallel file processing.",
 									"type": "boolean"
 								},
+								"stats": {
+									"default": false,
+									"description": "Show per-agent scan statistics (files, skipped, size, time).",
+									"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+									"type": "boolean"
+								},
 								"timezone": {
 									"description": "Timezone for date grouping (IANA).",
 									"markdownDescription": "Timezone for date grouping (IANA).",
@@ -7305,6 +7509,12 @@
 									"default": false,
 									"description": "Disable parallel file processing.",
 									"markdownDescription": "Disable parallel file processing.",
+									"type": "boolean"
+								},
+								"stats": {
+									"default": false,
+									"description": "Show per-agent scan statistics (files, skipped, size, time).",
+									"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
 									"type": "boolean"
 								},
 								"timezone": {
@@ -7645,6 +7855,12 @@
 									"markdownDescription": "First day of week for weekly grouping. Defaults to `sunday` for `ccusage claude weekly` and `monday` for every other weekly report.",
 									"type": "string"
 								},
+								"stats": {
+									"default": false,
+									"description": "Show per-agent scan statistics (files, skipped, size, time).",
+									"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+									"type": "boolean"
+								},
 								"timezone": {
 									"description": "Timezone for date grouping (IANA).",
 									"markdownDescription": "Timezone for date grouping (IANA).",
@@ -7853,6 +8069,12 @@
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -8026,6 +8248,12 @@
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -8197,6 +8425,12 @@
 											"default": false,
 											"description": "Disable parallel file processing.",
 											"markdownDescription": "Disable parallel file processing.",
+											"type": "boolean"
+										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
 											"type": "boolean"
 										},
 										"timezone": {
@@ -8387,6 +8621,12 @@
 											"markdownDescription": "First day of week for weekly grouping.",
 											"type": "string"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -8576,6 +8816,12 @@
 									],
 									"markdownDescription": "First day of week for weekly grouping.",
 									"type": "string"
+								},
+								"stats": {
+									"default": false,
+									"description": "Show per-agent scan statistics (files, skipped, size, time).",
+									"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+									"type": "boolean"
 								},
 								"timezone": {
 									"description": "Timezone for date grouping (IANA).",
@@ -8772,6 +9018,12 @@
 							"markdownDescription": "First day of week for weekly grouping. Defaults to `sunday` for `ccusage claude weekly` and `monday` for every other weekly report.",
 							"type": "string"
 						},
+						"stats": {
+							"default": false,
+							"description": "Show per-agent scan statistics (files, skipped, size, time).",
+							"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+							"type": "boolean"
+						},
 						"timezone": {
 							"description": "Timezone for date grouping (IANA).",
 							"markdownDescription": "Timezone for date grouping (IANA).",
@@ -8953,6 +9205,12 @@
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -9126,6 +9384,12 @@
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -9297,6 +9561,12 @@
 											"default": false,
 											"description": "Disable parallel file processing.",
 											"markdownDescription": "Disable parallel file processing.",
+											"type": "boolean"
+										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
 											"type": "boolean"
 										},
 										"timezone": {
@@ -9487,6 +9757,12 @@
 											"markdownDescription": "First day of week for weekly grouping.",
 											"type": "string"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -9676,6 +9952,12 @@
 									],
 									"markdownDescription": "First day of week for weekly grouping.",
 									"type": "string"
+								},
+								"stats": {
+									"default": false,
+									"description": "Show per-agent scan statistics (files, skipped, size, time).",
+									"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+									"type": "boolean"
 								},
 								"timezone": {
 									"description": "Timezone for date grouping (IANA).",
@@ -9861,6 +10143,12 @@
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -10034,6 +10322,12 @@
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -10205,6 +10499,12 @@
 											"default": false,
 											"description": "Disable parallel file processing.",
 											"markdownDescription": "Disable parallel file processing.",
+											"type": "boolean"
+										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
 											"type": "boolean"
 										},
 										"timezone": {
@@ -10395,6 +10695,12 @@
 											"markdownDescription": "First day of week for weekly grouping.",
 											"type": "string"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -10584,6 +10890,12 @@
 									],
 									"markdownDescription": "First day of week for weekly grouping.",
 									"type": "string"
+								},
+								"stats": {
+									"default": false,
+									"description": "Show per-agent scan statistics (files, skipped, size, time).",
+									"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+									"type": "boolean"
 								},
 								"timezone": {
 									"description": "Timezone for date grouping (IANA).",
@@ -10769,6 +11081,12 @@
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -10942,6 +11260,12 @@
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -11113,6 +11437,12 @@
 											"default": false,
 											"description": "Disable parallel file processing.",
 											"markdownDescription": "Disable parallel file processing.",
+											"type": "boolean"
+										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
 											"type": "boolean"
 										},
 										"timezone": {
@@ -11303,6 +11633,12 @@
 											"markdownDescription": "First day of week for weekly grouping.",
 											"type": "string"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -11492,6 +11828,12 @@
 									],
 									"markdownDescription": "First day of week for weekly grouping.",
 									"type": "string"
+								},
+								"stats": {
+									"default": false,
+									"description": "Show per-agent scan statistics (files, skipped, size, time).",
+									"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+									"type": "boolean"
 								},
 								"timezone": {
 									"description": "Timezone for date grouping (IANA).",
@@ -11677,6 +12019,12 @@
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -11850,6 +12198,12 @@
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -12021,6 +12375,12 @@
 											"default": false,
 											"description": "Disable parallel file processing.",
 											"markdownDescription": "Disable parallel file processing.",
+											"type": "boolean"
+										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
 											"type": "boolean"
 										},
 										"timezone": {
@@ -12211,6 +12571,12 @@
 											"markdownDescription": "First day of week for weekly grouping.",
 											"type": "string"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -12400,6 +12766,12 @@
 									],
 									"markdownDescription": "First day of week for weekly grouping.",
 									"type": "string"
+								},
+								"stats": {
+									"default": false,
+									"description": "Show per-agent scan statistics (files, skipped, size, time).",
+									"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+									"type": "boolean"
 								},
 								"timezone": {
 									"description": "Timezone for date grouping (IANA).",
@@ -12585,6 +12957,12 @@
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -12758,6 +13136,12 @@
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -12929,6 +13313,12 @@
 											"default": false,
 											"description": "Disable parallel file processing.",
 											"markdownDescription": "Disable parallel file processing.",
+											"type": "boolean"
+										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
 											"type": "boolean"
 										},
 										"timezone": {
@@ -13119,6 +13509,12 @@
 											"markdownDescription": "First day of week for weekly grouping.",
 											"type": "string"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -13308,6 +13704,12 @@
 									],
 									"markdownDescription": "First day of week for weekly grouping.",
 									"type": "string"
+								},
+								"stats": {
+									"default": false,
+									"description": "Show per-agent scan statistics (files, skipped, size, time).",
+									"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+									"type": "boolean"
 								},
 								"timezone": {
 									"description": "Timezone for date grouping (IANA).",
@@ -13493,6 +13895,12 @@
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -13666,6 +14074,12 @@
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -13837,6 +14251,12 @@
 											"default": false,
 											"description": "Disable parallel file processing.",
 											"markdownDescription": "Disable parallel file processing.",
+											"type": "boolean"
+										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
 											"type": "boolean"
 										},
 										"timezone": {
@@ -14027,6 +14447,12 @@
 											"markdownDescription": "First day of week for weekly grouping.",
 											"type": "string"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -14216,6 +14642,12 @@
 									],
 									"markdownDescription": "First day of week for weekly grouping.",
 									"type": "string"
+								},
+								"stats": {
+									"default": false,
+									"description": "Show per-agent scan statistics (files, skipped, size, time).",
+									"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+									"type": "boolean"
 								},
 								"timezone": {
 									"description": "Timezone for date grouping (IANA).",
@@ -14401,6 +14833,12 @@
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -14574,6 +15012,12 @@
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -14745,6 +15189,12 @@
 											"default": false,
 											"description": "Disable parallel file processing.",
 											"markdownDescription": "Disable parallel file processing.",
+											"type": "boolean"
+										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
 											"type": "boolean"
 										},
 										"timezone": {
@@ -14935,6 +15385,12 @@
 											"markdownDescription": "First day of week for weekly grouping.",
 											"type": "string"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -15124,6 +15580,12 @@
 									],
 									"markdownDescription": "First day of week for weekly grouping.",
 									"type": "string"
+								},
+								"stats": {
+									"default": false,
+									"description": "Show per-agent scan statistics (files, skipped, size, time).",
+									"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+									"type": "boolean"
 								},
 								"timezone": {
 									"description": "Timezone for date grouping (IANA).",
@@ -15309,6 +15771,12 @@
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -15482,6 +15950,12 @@
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -15653,6 +16127,12 @@
 											"default": false,
 											"description": "Disable parallel file processing.",
 											"markdownDescription": "Disable parallel file processing.",
+											"type": "boolean"
+										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
 											"type": "boolean"
 										},
 										"timezone": {
@@ -15843,6 +16323,12 @@
 											"markdownDescription": "First day of week for weekly grouping.",
 											"type": "string"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -16032,6 +16518,12 @@
 									],
 									"markdownDescription": "First day of week for weekly grouping.",
 									"type": "string"
+								},
+								"stats": {
+									"default": false,
+									"description": "Show per-agent scan statistics (files, skipped, size, time).",
+									"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+									"type": "boolean"
 								},
 								"timezone": {
 									"description": "Timezone for date grouping (IANA).",
@@ -16222,6 +16714,12 @@
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -16400,6 +16898,12 @@
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -16576,6 +17080,12 @@
 											"default": false,
 											"description": "Disable parallel file processing.",
 											"markdownDescription": "Disable parallel file processing.",
+											"type": "boolean"
+										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
 											"type": "boolean"
 										},
 										"timezone": {
@@ -16770,6 +17280,12 @@
 											],
 											"markdownDescription": "First day of week for weekly grouping.",
 											"type": "string"
+										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
 										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
@@ -16966,6 +17482,12 @@
 									"markdownDescription": "First day of week for weekly grouping.",
 									"type": "string"
 								},
+								"stats": {
+									"default": false,
+									"description": "Show per-agent scan statistics (files, skipped, size, time).",
+									"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+									"type": "boolean"
+								},
 								"timezone": {
 									"description": "Timezone for date grouping (IANA).",
 									"markdownDescription": "Timezone for date grouping (IANA).",
@@ -17150,6 +17672,12 @@
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -17323,6 +17851,12 @@
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -17494,6 +18028,12 @@
 											"default": false,
 											"description": "Disable parallel file processing.",
 											"markdownDescription": "Disable parallel file processing.",
+											"type": "boolean"
+										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
 											"type": "boolean"
 										},
 										"timezone": {
@@ -17684,6 +18224,12 @@
 											"markdownDescription": "First day of week for weekly grouping.",
 											"type": "string"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -17873,6 +18419,12 @@
 									],
 									"markdownDescription": "First day of week for weekly grouping.",
 									"type": "string"
+								},
+								"stats": {
+									"default": false,
+									"description": "Show per-agent scan statistics (files, skipped, size, time).",
+									"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+									"type": "boolean"
 								},
 								"timezone": {
 									"description": "Timezone for date grouping (IANA).",
@@ -18068,6 +18620,12 @@
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -18251,6 +18809,12 @@
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -18432,6 +18996,12 @@
 											"default": false,
 											"description": "Disable parallel file processing.",
 											"markdownDescription": "Disable parallel file processing.",
+											"type": "boolean"
+										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
 											"type": "boolean"
 										},
 										"timezone": {
@@ -18631,6 +19201,12 @@
 											],
 											"markdownDescription": "First day of week for weekly grouping.",
 											"type": "string"
+										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
 										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
@@ -18831,6 +19407,12 @@
 									],
 									"markdownDescription": "First day of week for weekly grouping.",
 									"type": "string"
+								},
+								"stats": {
+									"default": false,
+									"description": "Show per-agent scan statistics (files, skipped, size, time).",
+									"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+									"type": "boolean"
 								},
 								"timezone": {
 									"description": "Timezone for date grouping (IANA).",
@@ -19039,6 +19621,12 @@
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -19212,6 +19800,12 @@
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -19383,6 +19977,12 @@
 											"default": false,
 											"description": "Disable parallel file processing.",
 											"markdownDescription": "Disable parallel file processing.",
+											"type": "boolean"
+										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
 											"type": "boolean"
 										},
 										"timezone": {
@@ -19573,6 +20173,12 @@
 											"markdownDescription": "First day of week for weekly grouping.",
 											"type": "string"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -19762,6 +20368,12 @@
 									],
 									"markdownDescription": "First day of week for weekly grouping.",
 									"type": "string"
+								},
+								"stats": {
+									"default": false,
+									"description": "Show per-agent scan statistics (files, skipped, size, time).",
+									"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+									"type": "boolean"
 								},
 								"timezone": {
 									"description": "Timezone for date grouping (IANA).",
@@ -19947,6 +20559,12 @@
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -20120,6 +20738,12 @@
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -20291,6 +20915,12 @@
 											"default": false,
 											"description": "Disable parallel file processing.",
 											"markdownDescription": "Disable parallel file processing.",
+											"type": "boolean"
+										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
 											"type": "boolean"
 										},
 										"timezone": {
@@ -20481,6 +21111,12 @@
 											"markdownDescription": "First day of week for weekly grouping.",
 											"type": "string"
 										},
+										"stats": {
+											"default": false,
+											"description": "Show per-agent scan statistics (files, skipped, size, time).",
+											"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+											"type": "boolean"
+										},
 										"timezone": {
 											"description": "Timezone for date grouping (IANA).",
 											"markdownDescription": "Timezone for date grouping (IANA).",
@@ -20670,6 +21306,12 @@
 									],
 									"markdownDescription": "First day of week for weekly grouping.",
 									"type": "string"
+								},
+								"stats": {
+									"default": false,
+									"description": "Show per-agent scan statistics (files, skipped, size, time).",
+									"markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+									"type": "boolean"
 								},
 								"timezone": {
 									"description": "Timezone for date grouping (IANA).",

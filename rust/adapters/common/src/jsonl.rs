@@ -77,6 +77,8 @@ pub struct ReadPolicy {
     pub open_failure: Option<&'static str>,
     pub interrupted: fn(ReadFailure) -> Interruption,
     pub stage_diagnostics: bool,
+    /// Reads only enough of a log to identify it, so the log does not count as scanned.
+    pub probe: bool,
 }
 
 impl ReadPolicy {
@@ -87,7 +89,14 @@ impl ReadPolicy {
         open_failure: None,
         interrupted: |failure| Interruption::Reject(failure.error.into()),
         stage_diagnostics: false,
+        probe: false,
     };
+
+    fn count_scan(&self, path: &Path, bytes: u64, diagnostics: Option<&Diagnostics>) {
+        if let (false, Some(diagnostics)) = (self.probe, diagnostics) {
+            diagnostics.record_scanned_file(path, bytes);
+        }
+    }
 }
 
 pub struct ReadFailure {
@@ -182,6 +191,7 @@ fn open<'a>(
         }
     };
     let (file, metadata) = file.inspect().map_err(|error| failed(&opened, error))?;
+    policy.count_scan(path, metadata.len(), diagnostics);
     let stamp = FileStamp::of(&metadata);
     let input = open_input(file, policy.capacity, codec).map_err(|error| failed(&opened, error))?;
     Ok((
@@ -271,6 +281,7 @@ pub fn read_opened<B>(
     };
     ccusage_core::profiler::count("io.metadata.handle", 1);
     let stamp = FileStamp::of(&file.metadata().map_err(failed)?);
+    policy.count_scan(path, stamp.len, diagnostics);
     let input = open_input(file, policy.capacity, codec).map_err(failed)?;
     let opened = Opened {
         path: Cow::Borrowed(path),

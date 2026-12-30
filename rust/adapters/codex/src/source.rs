@@ -47,6 +47,7 @@ fn load_rows(request: &LoadRequest<'_>, grouped: Option<GroupedRead<'_>>) -> Res
     let pricing = report_pricing.get();
     let speed = resolve_codex_speed(request.options.codex_speed);
 
+    let started = std::time::Instant::now();
     let (groups, detected) = crate::aggregate::load_groups_with_overlap(
         &sources,
         shared,
@@ -56,6 +57,7 @@ fn load_rows(request: &LoadRequest<'_>, grouped: Option<GroupedRead<'_>>) -> Res
         &diagnostics,
         grouped,
     )?;
+    diagnostics.record_elapsed(started.elapsed());
     let rows = groups
         .iter()
         .map(|(period, group)| {

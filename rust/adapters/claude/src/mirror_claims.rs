@@ -39,8 +39,8 @@ pub(super) fn read_claiming_files<E: DedupEntry + Send>(
         .filter(|file| extract_project(file, containing_projects_root(file, &roots)) == project)
         .cloned()
         .collect();
-    let (report_paths, pruned) = select_usage_files(report_paths, shared, &roots);
-    let (claim_paths, _) = select_usage_files(files, shared, &roots);
+    let (report_paths, pruned) = select_usage_files(report_paths, shared, &roots, diagnostics);
+    let (claim_paths, _) = select_usage_files(files, shared, &roots, diagnostics);
     let report_paths: HashSet<_> = report_paths.into_iter().collect();
     let claim_paths: HashSet<_> = claim_paths.into_iter().collect();
     let loaded = read_discovered_paths(

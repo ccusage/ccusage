@@ -25,6 +25,12 @@ pub fn open_read_only(path: &Path) -> Result<Connection, UnitError> {
     session::open(path)
 }
 
+/// Counts a database as scanned once a connection to it is open.
+pub fn record_opened(path: &Path, diagnostics: &Diagnostics) {
+    let bytes = ccusage_core::profiler::metadata(path).map_or(0, |metadata| metadata.len());
+    diagnostics.record_scanned_file(path, bytes);
+}
+
 // NOTE(2026-12-28): SQLite copies whole pages even for a few columns, so more readers only compete for memory bandwidth. On 1,800 databases (3.9 GB) with 32 vCPUs, 8 took 139 ms and 32 took 192 ms with five times the CPU time.
 const MAX_READERS: usize = 8;
 
@@ -74,11 +80,14 @@ where
         if let Some(idle) = &unit.idle {
             let skipped = diagnostics.isolated();
             if let Some(value) = idle.read(|connection| read(connection, unit.unit, &skipped)) {
+                diagnostics.record_scanned_file(unit.as_ref(), idle.len());
                 diagnostics.merge(&skipped);
                 return Ok(value);
             }
         }
-        read(&open_read_only(unit.as_ref())?, unit.unit, diagnostics)
+        let connection = open_read_only(unit.as_ref())?;
+        record_opened(unit.as_ref(), diagnostics);
+        read(&connection, unit.unit, diagnostics)
     })
 }
 

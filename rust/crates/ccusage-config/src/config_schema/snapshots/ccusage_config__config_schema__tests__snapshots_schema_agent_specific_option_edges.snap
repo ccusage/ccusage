@@ -342,6 +342,12 @@ expression: "json!({\n    \"rootRef\": schema[\"$ref\"], \"rootProperties\":\n  
         "markdownDescription": "First day of week for weekly grouping.",
         "type": "string"
       },
+      "stats": {
+        "default": false,
+        "description": "Show per-agent scan statistics (files, skipped, size, time).",
+        "markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+        "type": "boolean"
+      },
       "timezone": {
         "description": "Timezone for date grouping (IANA).",
         "markdownDescription": "Timezone for date grouping (IANA).",
@@ -547,6 +553,12 @@ expression: "json!({\n    \"rootRef\": schema[\"$ref\"], \"rootProperties\":\n  
         "markdownDescription": "First day of week for weekly grouping.",
         "type": "string"
       },
+      "stats": {
+        "default": false,
+        "description": "Show per-agent scan statistics (files, skipped, size, time).",
+        "markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+        "type": "boolean"
+      },
       "timezone": {
         "description": "Timezone for date grouping (IANA).",
         "markdownDescription": "Timezone for date grouping (IANA).",
@@ -746,6 +758,12 @@ expression: "json!({\n    \"rootRef\": schema[\"$ref\"], \"rootProperties\":\n  
         "markdownDescription": "First day of week for weekly grouping. Defaults to `sunday` for `ccusage claude weekly` and `monday` for every other weekly report.",
         "type": "string"
       },
+      "stats": {
+        "default": false,
+        "description": "Show per-agent scan statistics (files, skipped, size, time).",
+        "markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+        "type": "boolean"
+      },
       "timezone": {
         "description": "Timezone for date grouping (IANA).",
         "markdownDescription": "Timezone for date grouping (IANA).",
@@ -939,6 +957,12 @@ expression: "json!({\n    \"rootRef\": schema[\"$ref\"], \"rootProperties\":\n  
         ],
         "markdownDescription": "First day of week for weekly grouping.",
         "type": "string"
+      },
+      "stats": {
+        "default": false,
+        "description": "Show per-agent scan statistics (files, skipped, size, time).",
+        "markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+        "type": "boolean"
       },
       "timezone": {
         "description": "Timezone for date grouping (IANA).",
@@ -1139,6 +1163,12 @@ expression: "json!({\n    \"rootRef\": schema[\"$ref\"], \"rootProperties\":\n  
         "markdownDescription": "First day of week for weekly grouping.",
         "type": "string"
       },
+      "stats": {
+        "default": false,
+        "description": "Show per-agent scan statistics (files, skipped, size, time).",
+        "markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+        "type": "boolean"
+      },
       "timezone": {
         "description": "Timezone for date grouping (IANA).",
         "markdownDescription": "Timezone for date grouping (IANA).",
@@ -1333,6 +1363,12 @@ expression: "json!({\n    \"rootRef\": schema[\"$ref\"], \"rootProperties\":\n  
         ],
         "markdownDescription": "First day of week for weekly grouping.",
         "type": "string"
+      },
+      "stats": {
+        "default": false,
+        "description": "Show per-agent scan statistics (files, skipped, size, time).",
+        "markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+        "type": "boolean"
       },
       "timezone": {
         "description": "Timezone for date grouping (IANA).",
@@ -1538,6 +1574,12 @@ expression: "json!({\n    \"rootRef\": schema[\"$ref\"], \"rootProperties\":\n  
         "markdownDescription": "First day of week for weekly grouping.",
         "type": "string"
       },
+      "stats": {
+        "default": false,
+        "description": "Show per-agent scan statistics (files, skipped, size, time).",
+        "markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+        "type": "boolean"
+      },
       "timezone": {
         "description": "Timezone for date grouping (IANA).",
         "markdownDescription": "Timezone for date grouping (IANA).",
@@ -1731,6 +1773,12 @@ expression: "json!({\n    \"rootRef\": schema[\"$ref\"], \"rootProperties\":\n  
         "default": false,
         "description": "Disable parallel file processing.",
         "markdownDescription": "Disable parallel file processing.",
+        "type": "boolean"
+      },
+      "stats": {
+        "default": false,
+        "description": "Show per-agent scan statistics (files, skipped, size, time).",
+        "markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
         "type": "boolean"
       },
       "timezone": {
@@ -1952,6 +2000,12 @@ expression: "json!({\n    \"rootRef\": schema[\"$ref\"], \"rootProperties\":\n  
         ],
         "markdownDescription": "First day of week for weekly grouping.",
         "type": "string"
+      },
+      "stats": {
+        "default": false,
+        "description": "Show per-agent scan statistics (files, skipped, size, time).",
+        "markdownDescription": "Show per-agent scan statistics (files, skipped, size, time).",
+        "type": "boolean"
       },
       "timezone": {
         "description": "Timezone for date grouping (IANA).",

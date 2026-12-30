@@ -56,7 +56,10 @@ impl Claude {
             let missing = project
                 .filter(|_| joint_project.is_none())
                 .map(|project| (wanted, Some(project)));
-            mirror_claims(request.shared, sessions, missing, &rows.diagnostics)?
+            let started = std::time::Instant::now();
+            let counted = mirror_claims(request.shared, sessions, missing, &rows.diagnostics)?;
+            rows.diagnostics.record_elapsed(started.elapsed());
+            counted
         } else {
             ClaudeCounted::nothing()
         };
@@ -79,6 +82,14 @@ impl Claude {
         let report_window =
             matches!(load_shared, Cow::Owned(_)).then(|| ReportWindow::from_shared(shared));
         let diagnostics = Diagnostics::new("claude");
+        let mut waited = std::time::Duration::ZERO;
+        let requested = || {
+            let started = std::time::Instant::now();
+            let requested = requested();
+            waited = started.elapsed();
+            requested
+        };
+        let started = std::time::Instant::now();
         let loaded = if request.kind == LoadKind::Session {
             load_session_summaries(
                 request,
@@ -110,6 +121,7 @@ impl Claude {
                 requested,
             )?
         };
+        diagnostics.record_elapsed(started.elapsed().saturating_sub(waited));
         Ok((
             LoadedRows {
                 rows: summary_rows("claude", loaded.summaries, false),

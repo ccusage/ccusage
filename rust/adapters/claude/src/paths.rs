@@ -151,14 +151,16 @@ pub(super) fn read_usage_files_since<T: Send>(
     );
     #[cfg(not(target_os = "linux"))]
     let site = ProbeSite::for_run(shared.single_thread);
-    read_files_since_at(
+    let result = read_files_since_at(
         site,
         shared.single_thread,
         threshold,
         &roots,
         |visit| visit_usage_files(paths, project_filter, visit, diagnostics),
         read,
-    )
+    );
+    record_pruned(&result.pruned, diagnostics);
+    result
 }
 
 pub(super) fn read_statusline_files<T: Send>(
@@ -182,16 +184,24 @@ fn prune_threshold(shared: &SharedArgs, now: TimestampMs) -> Option<PruneBefore>
     ReportWindow::from_shared(shared).prune_before(now)
 }
 
+fn record_pruned(pruned: &[(PathBuf, i64)], diagnostics: &Diagnostics) {
+    for (file, _) in pruned {
+        diagnostics.skip_stale(file);
+    }
+}
+
 pub(super) fn select_usage_files(
     files: Vec<PathBuf>,
     shared: &SharedArgs,
     roots: &[PathBuf],
+    diagnostics: &Diagnostics,
 ) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let threshold = prune_threshold(shared, shared.clock.now().into());
     if threshold.is_none() {
         return (files, Vec::new());
     }
     let selected = read_remaining_since(files, roots, shared.single_thread, threshold, |_| ());
+    record_pruned(&selected.pruned, diagnostics);
     (
         selected.kept.into_iter().map(|(file, ())| file).collect(),
         paths_only(selected.pruned),

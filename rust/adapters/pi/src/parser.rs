@@ -807,7 +807,10 @@ pub(crate) fn read_session_header(
     let header = jsonl::read(
         path,
         Some(diagnostics),
-        jsonl::ReadPolicy::PLAIN,
+        jsonl::ReadPolicy {
+            probe: true,
+            ..jsonl::ReadPolicy::PLAIN
+        },
         |line, _, _| match parse_session_header(line.bytes()) {
             Some(header) => ControlFlow::Break(Some(header)),
             None if is_title_line(line.bytes()) => ControlFlow::Continue(()),

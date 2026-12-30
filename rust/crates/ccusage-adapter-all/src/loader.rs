@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Instant};
 
 use ccusage_adapter_common::{
     claims::native_sessions,
@@ -158,8 +158,17 @@ pub(super) fn load_opencode_entries(
     kind: AgentReportKind,
     include_claude_agent: bool,
     claude_source: Option<&ccusage_cli::SourceArgs>,
+    diagnostics: &Diagnostics,
 ) -> Result<(Vec<LoadedEntry>, Option<Diagnostics>)> {
-    let entries = opencode::load_entries_with_native_sessions(shared, kind)?;
+    let started = Instant::now();
+    let entries = opencode::load_entries_with_native_sessions(
+        shared,
+        kind,
+        ProgressOwner::Source,
+        diagnostics,
+    )?;
+    diagnostics.record_elapsed(started.elapsed());
+    diagnostics.emit(shared.debug);
     if include_claude_agent {
         return Ok((entries.into_iter().map(|(entry, _)| entry).collect(), None));
     }
@@ -169,7 +178,9 @@ pub(super) fn load_opencode_entries(
     }
     let claude_shared = claude_source.map_or(shared, |source| &source.shared);
     let diagnostics = Diagnostics::new("claude");
+    let started = Instant::now();
     let counted = claude::SOURCE.counted(claude_shared, sessions, &diagnostics)?;
+    diagnostics.record_elapsed(started.elapsed());
     Ok((counted.retain_uncounted(entries), Some(diagnostics)))
 }
 

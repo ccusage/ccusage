@@ -173,11 +173,24 @@ impl CodexFileEligibility {
             .then_some(true)
     }
 
-    pub(super) fn contains_file(self, dir: &Path, file: &Path) -> bool {
+    fn contains_file(self, dir: &Path, file: &Path) -> bool {
+        self.path_decision(dir, file)
+            .unwrap_or_else(|| !self.is_older(file))
+    }
+
+    pub(super) fn admit_file(self, dir: &Path, file: &Path, diagnostics: &Diagnostics) -> bool {
         self.path_decision(dir, file).unwrap_or_else(|| {
-            self.since_millis.is_none_or(|since| {
-                file_mtime(file).is_none_or(|modified| modified.as_millis() >= since)
-            })
+            let older = self.is_older(file);
+            if older {
+                diagnostics.skip_stale(file);
+            }
+            !older
+        })
+    }
+
+    fn is_older(self, file: &Path) -> bool {
+        self.since_millis.is_some_and(|since| {
+            file_mtime(file).is_some_and(|modified| modified.as_millis() < since)
         })
     }
 }

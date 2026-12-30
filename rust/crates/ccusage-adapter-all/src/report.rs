@@ -6,7 +6,7 @@ mod json;
 mod table;
 
 pub(super) use json::{report_json_with_agents, sections_report_json};
-pub(super) use table::print_table;
+pub(super) use table::{agent_label, print_table};
 #[cfg(test)]
 pub(super) use table::{all_report_title, all_table_columns, all_table_row, source_table_row};
 

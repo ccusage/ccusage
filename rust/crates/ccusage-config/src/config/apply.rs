@@ -346,6 +346,9 @@ fn apply_shared_options(shared: &mut SharedArgs, options: SharedOptions) {
     if let Some(no_cost) = options.no_cost {
         shared.no_cost = no_cost;
     }
+    if let Some(stats) = options.stats {
+        shared.stats = stats;
+    }
     if let Some(pricing_overrides) = options.pricing_overrides {
         merge_pricing_overrides(&mut shared.pricing_overrides, pricing_overrides);
     }
