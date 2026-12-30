@@ -264,7 +264,7 @@ fn codex_rollout(id: &str, meta: &str, day: &str) -> String {
 }
 
 #[test]
-fn codex_counts_a_replayed_fork_once_with_a_cold_and_a_warm_cache() {
+fn codex_counts_a_replayed_fork_once() {
     let fixture = fs_fixture!({
         "codex/sessions/2026/06/15/parent.jsonl": codex_rollout("parent", "", "2026-06-15"),
         "codex/sessions/2026/06/15/fork.jsonl":
@@ -274,12 +274,56 @@ fn codex_counts_a_replayed_fork_once_with_a_cold_and_a_warm_cache() {
     let fork = fixture.path("codex/sessions/2026/06/15/fork.jsonl");
     for args in [
         &["codex", "daily"][..],
-        &["codex", "daily"],
         &["codex", "daily", "--since", "2026-06-01"],
     ] {
         let stderr = scan_report(&fixture, &[("CODEX_HOME", "codex")], args);
         assert_scanned(&stderr, &[&parent, &fork], 0);
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn codex_counts_an_indexed_fork_once_with_a_cold_and_a_warm_cache() {
+    use std::{
+        collections::BTreeSet,
+        fs,
+        os::unix::fs::{MetadataExt, PermissionsExt},
+    };
+
+    let fixture = Fixture::new();
+    let [parent, fork] =
+        [("parent", ""), ("fork", r#","forked_from_id":"parent""#)].map(|(id, meta)| {
+            let path = fixture.write_file(format!("codex/sessions/2026/06/15/{id}.jsonl.zst"), "");
+            let rollout = codex_rollout(id, meta, "2026-06-15");
+            fs::write(
+                &path,
+                zstd::stream::encode_all(rollout.as_bytes(), 3).unwrap(),
+            )
+            .unwrap();
+            path
+        });
+    let index = fixture.create_dir_all("index").canonicalize().unwrap();
+    fs::set_permissions(&index, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let run = || {
+        let stderr = scan_report(
+            &fixture,
+            &[
+                ("CODEX_HOME", "codex"),
+                ("CCUSAGE_INDEX_DIR", index.to_str().unwrap()),
+            ],
+            &["codex", "daily"],
+        );
+        assert_scanned(&stderr, &[&parent, &fork], 0);
+        ccusage_test_support::read_fixture_dir(&index)
+            .unwrap()
+            .flat_map(|dir| ccusage_test_support::read_fixture_dir(&dir.unwrap().path()).unwrap())
+            .map(|entry| entry.unwrap().metadata().unwrap().ino())
+            .collect::<BTreeSet<_>>()
+    };
+    let cold = run();
+    assert_eq!(cold.len(), 2, "both rollouts are indexed");
+    assert_eq!(run(), cold, "a cache hit leaves the index untouched");
 }
 
 #[test]
