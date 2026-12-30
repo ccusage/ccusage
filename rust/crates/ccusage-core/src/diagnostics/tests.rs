@@ -23,7 +23,7 @@ fn emptiness_includes_notes_skips_and_stale_inputs() {
     assert!(!skips.is_empty());
 
     let stale = diagnostics.isolated();
-    stale.skip_stale();
+    stale.skip_stale(Path::new("session.jsonl"));
     assert!(!stale.is_empty());
 }
 
@@ -409,5 +409,33 @@ fn debug_notes_come_first_and_only_under_debug() {
             "Skipping empty database '/data/b.db'",
             "antigravity: invalid timestamp: /data/a.db:1: timestamp 'soon'",
         ]
+    );
+}
+
+#[test]
+fn a_log_counts_once_however_often_and_in_whatever_order_a_report_touches_it() {
+    let diagnostics = Diagnostics::new("test");
+    let [read, pruned, revived] = ["read", "pruned", "revived"].map(Path::new);
+    diagnostics.record_scanned_file(read, 10);
+    diagnostics.record_scanned_file(read, 10);
+    diagnostics.skip_stale(read);
+    diagnostics.skip_stale(pruned);
+    diagnostics.skip_stale(pruned);
+    diagnostics.skip_stale(revived);
+    diagnostics.record_scanned_file(revived, 5);
+
+    let second_pass = diagnostics.isolated();
+    second_pass.record_scanned_file(read, 10);
+    second_pass.skip_stale(revived);
+    diagnostics.merge(&second_pass);
+
+    let stats = diagnostics.scan_stats();
+    assert_eq!(
+        (
+            stats.files_scanned,
+            stats.bytes_scanned,
+            stats.files_skipped
+        ),
+        (2, 15, 1)
     );
 }

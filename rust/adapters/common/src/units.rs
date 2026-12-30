@@ -167,7 +167,8 @@ impl From<io::Error> for UnitError {
 
 const UNWRITTEN: &str = "empty, read as not yet written";
 
-pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, UnitError> {
+#[cfg(test)]
+pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, UnitError> {
     DocumentReader::default().read_json(path)
 }
 
@@ -180,12 +181,21 @@ pub enum ArrayRoot {
 const RETAINED_INPUT_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Default)]
-pub struct DocumentReader {
+pub struct DocumentReader<'a> {
     content: Vec<u8>,
     pub prices: crate::billing::ModelPriceCache,
+    diagnostics: Option<&'a Diagnostics>,
 }
 
-impl DocumentReader {
+impl<'a> DocumentReader<'a> {
+    /// Counts every document this reader opens as a scanned log of the source.
+    pub fn counting(diagnostics: &'a Diagnostics) -> Self {
+        Self {
+            diagnostics: Some(diagnostics),
+            ..Self::default()
+        }
+    }
+
     pub fn read_json<T: DeserializeOwned>(&mut self, path: &Path) -> Result<T, UnitError> {
         self.decode(path, |content, opened| {
             decode_document(path, content, opened)
@@ -230,7 +240,12 @@ impl DocumentReader {
         let mut content = std::mem::take(&mut self.content);
         let result = read_document(path, &mut content)
             .map_err(UnitError::from)
-            .and_then(|opened| decode(&content, opened));
+            .and_then(|opened| {
+                if let Some(diagnostics) = self.diagnostics {
+                    diagnostics.record_scanned_file(path, opened.len);
+                }
+                decode(&content, opened)
+            });
         if content.capacity() <= RETAINED_INPUT_BYTES {
             content.clear();
             self.content = content;
@@ -380,39 +395,49 @@ where
     read_batch(units, readers, diagnostics, |_: &mut (), unit| read(unit))
 }
 
-pub fn read_documents<U, T, I>(
+pub fn read_documents<'a, U, T, I>(
     units: &[U],
     single_thread: bool,
-    diagnostics: &Diagnostics,
-    read: impl Fn(&mut DocumentReader, &U) -> Result<I, UnitError> + Sync,
+    diagnostics: &'a Diagnostics,
+    read: impl Fn(&mut DocumentReader<'a>, &U) -> Result<I, UnitError> + Sync,
 ) -> Vec<T>
 where
     U: AsRef<Path> + Sync,
     I: IntoIterator<Item = T> + Send,
 {
     let readers = ReadWorkers::for_items(single_thread, || units.len());
-    read_batch(units, readers, diagnostics, read)
+    read_batch(units, readers, diagnostics, counted(diagnostics, read))
         .into_iter()
         .flatten()
         .flatten()
         .collect()
 }
 
-pub fn read_document_batches<U, T>(
+pub fn read_document_batches<'a, U, T>(
     units: &[U],
     single_thread: bool,
-    diagnostics: &Diagnostics,
-    read: impl Fn(&mut DocumentReader, &U) -> Result<Vec<T>, UnitError> + Sync,
+    diagnostics: &'a Diagnostics,
+    read: impl Fn(&mut DocumentReader<'a>, &U) -> Result<Vec<T>, UnitError> + Sync,
 ) -> Vec<Vec<T>>
 where
     U: AsRef<Path> + Sync,
     T: Send,
 {
     let readers = ReadWorkers::for_items(single_thread, || units.len());
-    read_batch(units, readers, diagnostics, read)
+    read_batch(units, readers, diagnostics, counted(diagnostics, read))
         .into_iter()
         .flatten()
         .collect()
+}
+
+fn counted<'a, U, T>(
+    diagnostics: &'a Diagnostics,
+    read: impl Fn(&mut DocumentReader<'a>, &U) -> Result<T, UnitError> + Sync,
+) -> impl Fn(&mut DocumentReader<'a>, &U) -> Result<T, UnitError> + Sync {
+    move |reader, unit| {
+        reader.diagnostics = Some(diagnostics);
+        read(reader, unit)
+    }
 }
 
 fn read_batch<U, T, S, E>(

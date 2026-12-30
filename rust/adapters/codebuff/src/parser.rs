@@ -43,7 +43,7 @@ pub(super) struct CodebuffContext {
 }
 
 pub(super) fn load_chat_file(
-    reader: &mut DocumentReader,
+    reader: &mut DocumentReader<'_>,
     path: &Path,
     diagnostics: &Diagnostics,
 ) -> std::result::Result<Vec<CodebuffEntry>, UnitError> {

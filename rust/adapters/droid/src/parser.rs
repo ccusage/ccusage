@@ -1,4 +1,5 @@
 use ccusage_core::{
+    Diagnostics,
     cost::{PriceTable, UsageGranularity, price_resolved_entry},
     pricing::{MatchKind, PricingHandle, PricingMap},
 };
@@ -7,7 +8,7 @@ use std::{collections::VecDeque, ops::ControlFlow, path::Path};
 use ccusage_adapter_common::{
     billing::{billing_route, host_provider},
     jsonl::{self, ReadPolicy},
-    units::{UnitError, read_json},
+    units::{DocumentReader, UnitError},
 };
 use serde_json::Value;
 
@@ -36,8 +37,9 @@ struct DroidTokenUsage {
 
 pub(super) fn load_settings_file(
     path: &Path,
+    diagnostics: &Diagnostics,
 ) -> std::result::Result<Option<DroidEntry>, UnitError> {
-    let value = read_json::<Value>(path)?;
+    let value = DocumentReader::counting(diagnostics).read_json::<Value>(path)?;
     let Some(settings) = value.as_object() else {
         return Ok(None);
     };
@@ -52,7 +54,7 @@ pub(super) fn load_settings_file(
         .filter(|model| !model.trim().is_empty())
     {
         Some(model) => Some(model.to_string()),
-        None => extract_model_from_sidecar_jsonl(path)?,
+        None => extract_model_from_sidecar_jsonl(path, diagnostics)?,
     };
     let model = logged_model
         .as_deref()
@@ -364,7 +366,10 @@ fn default_model_from_provider(provider: &str) -> &'static str {
     }
 }
 
-fn extract_model_from_sidecar_jsonl(settings_path: &Path) -> Result<Option<String>> {
+fn extract_model_from_sidecar_jsonl(
+    settings_path: &Path,
+    diagnostics: &Diagnostics,
+) -> Result<Option<String>> {
     let Some(file_name) = settings_path.file_name().and_then(|name| name.to_str()) else {
         return Ok(None);
     };
@@ -373,19 +378,24 @@ fn extract_model_from_sidecar_jsonl(settings_path: &Path) -> Result<Option<Strin
     };
     let sidecar = settings_path.with_file_name(format!("{prefix}.jsonl"));
     let mut model = None;
-    let result = jsonl::read(&sidecar, None, ReadPolicy::PLAIN, |line, _, _| {
-        let Ok(text) = std::str::from_utf8(line.bytes()) else {
-            return ControlFlow::Break(());
-        };
-        if line.index < 500 && model.is_none() {
-            model = extract_droid_model_from_line(
-                text.strip_suffix('\r')
-                    .filter(|_| !line.unterminated())
-                    .unwrap_or(text),
-            );
-        }
-        ControlFlow::Continue(())
-    });
+    let result = jsonl::read(
+        &sidecar,
+        Some(diagnostics),
+        ReadPolicy::PLAIN,
+        |line, _, _| {
+            let Ok(text) = std::str::from_utf8(line.bytes()) else {
+                return ControlFlow::Break(());
+            };
+            if line.index < 500 && model.is_none() {
+                model = extract_droid_model_from_line(
+                    text.strip_suffix('\r')
+                        .filter(|_| !line.unterminated())
+                        .unwrap_or(text),
+                );
+            }
+            ControlFlow::Continue(())
+        },
+    );
     if !matches!(result, Ok(None)) {
         return Ok(None);
     }
@@ -497,7 +507,7 @@ mod tests {
                     .set_modified(std::time::UNIX_EPOCH - std::time::Duration::from_secs(1)),
             )
             .unwrap();
-        let error = load_settings_file(&path)
+        let error = load_settings_file(&path, &ccusage_core::Diagnostics::new("droid"))
             .err()
             .expect("missing timestamp must be diagnosed");
         let diagnostics = ccusage_core::Diagnostics::new("droid");
@@ -611,9 +621,12 @@ mod tests {
             }"#
         });
 
-        let entry = load_settings_file(&fixture.path("session.settings.json"))
-            .unwrap()
-            .unwrap();
+        let entry = load_settings_file(
+            &fixture.path("session.settings.json"),
+            &ccusage_core::Diagnostics::new("droid"),
+        )
+        .unwrap()
+        .unwrap();
 
         assert_eq!(
             entry.pricing_timestamp,
@@ -629,9 +642,12 @@ mod tests {
             }"#
         });
 
-        let entry = load_settings_file(&fixture.path("session.settings.json"))
-            .unwrap()
-            .unwrap();
+        let entry = load_settings_file(
+            &fixture.path("session.settings.json"),
+            &ccusage_core::Diagnostics::new("droid"),
+        )
+        .unwrap()
+        .unwrap();
 
         assert_eq!(entry.pricing_timestamp, None);
     }
@@ -662,7 +678,12 @@ mod pricing_identity_tests {
             ("output.settings.json", 0.05),
             ("context.settings.json", 15.0),
         ] {
-            let entry = load_settings_file(&fixture.path(name)).unwrap().unwrap();
+            let entry = load_settings_file(
+                &fixture.path(name),
+                &ccusage_core::Diagnostics::new("droid"),
+            )
+            .unwrap()
+            .unwrap();
             let (cost, missing, _) =
                 DroidPrices::new(PriceTable::Calculate(&pricing)).price(&entry);
             assert!((cost - expected).abs() < 1e-12, "{name}: {cost}");
@@ -694,7 +715,12 @@ mod pricing_identity_tests {
             "locked.settings.json": r#"{"model":"gpt-5.5","providerLock":"openai","providerLockTimestamp":"2026-11-17T10:00:00Z","tokenUsage":{"inputTokens":300000,"outputTokens":1000}}"#,
         });
         for label in ["unlocked.settings.json", "locked.settings.json"] {
-            let entry = load_settings_file(&fixture.path(label)).unwrap().unwrap();
+            let entry = load_settings_file(
+                &fixture.path(label),
+                &ccusage_core::Diagnostics::new("droid"),
+            )
+            .unwrap()
+            .unwrap();
             let (cost, missing, _) =
                 DroidPrices::new(PriceTable::Calculate(&pricing)).price(&entry);
             assert!((cost - 1.53).abs() < 1e-12, "{label}: {cost}");
@@ -741,9 +767,12 @@ mod pricing_identity_tests {
                     "tokenUsage": {"inputTokens": input_tokens, "outputTokens": output_tokens}
                 }).to_string()
             });
-            let entry = load_settings_file(&fixture.path("s.settings.json"))
-                .unwrap()
-                .unwrap();
+            let entry = load_settings_file(
+                &fixture.path("s.settings.json"),
+                &ccusage_core::Diagnostics::new("droid"),
+            )
+            .unwrap()
+            .unwrap();
             let (cost, missing, _) =
                 DroidPrices::new(PriceTable::Calculate(&pricing)).price(&entry);
             assert!((cost - expected).abs() < 1e-12, "{case}: {cost}");
@@ -757,9 +786,12 @@ mod pricing_identity_tests {
         let fixture = ccusage_test_support::fs_fixture!({
             "s.settings.json": r#"{"model":"host/Model.1","tokenUsage":{"inputTokens":100}}"#
         });
-        let entry = load_settings_file(&fixture.path("s.settings.json"))
-            .unwrap()
-            .unwrap();
+        let entry = load_settings_file(
+            &fixture.path("s.settings.json"),
+            &ccusage_core::Diagnostics::new("droid"),
+        )
+        .unwrap()
+        .unwrap();
         let mut prices = ccusage_core::PricingMap::default();
         prices
             .load_json(r#"{"host/Model.1":{"input_cost_per_token":1,"output_cost_per_token":2}}"#);
@@ -788,7 +820,12 @@ mod pricing_identity_tests {
             ("router.settings.json", 0.0015),
             ("deepseek.settings.json", 0.00075),
         ] {
-            let entry = load_settings_file(&fixture.path(name)).unwrap().unwrap();
+            let entry = load_settings_file(
+                &fixture.path(name),
+                &ccusage_core::Diagnostics::new("droid"),
+            )
+            .unwrap()
+            .unwrap();
             let (cost, missing, _) =
                 DroidPrices::new(PriceTable::Calculate(&pricing)).price(&entry);
             assert!((cost - expected).abs() < 1e-12, "{name}: {cost}");
@@ -807,9 +844,12 @@ mod pricing_identity_tests {
             let fixture = ccusage_test_support::fs_fixture!({
                 "s.settings.json": settings.to_string()
             });
-            let entry = load_settings_file(&fixture.path("s.settings.json"))
-                .unwrap()
-                .unwrap();
+            let entry = load_settings_file(
+                &fixture.path("s.settings.json"),
+                &ccusage_core::Diagnostics::new("droid"),
+            )
+            .unwrap()
+            .unwrap();
             assert_eq!(entry.provider, "openai");
             let (cost, missing, _) = DroidPrices::new(PriceTable::Calculate(pricing)).price(&entry);
             assert!(
@@ -896,9 +936,12 @@ mod pricing_identity_tests {
             let fixture = ccusage_test_support::fs_fixture!({
                 "s.settings.json": serde_json::json!({"model":raw,"providerLockTimestamp":"2026-11-17T10:00:00Z","tokenUsage":{"inputTokens":1000,"outputTokens":1000}}).to_string()
             });
-            let entry = load_settings_file(&fixture.path("s.settings.json"))
-                .unwrap()
-                .unwrap();
+            let entry = load_settings_file(
+                &fixture.path("s.settings.json"),
+                &ccusage_core::Diagnostics::new("droid"),
+            )
+            .unwrap()
+            .unwrap();
             assert_eq!(entry.model, normalized);
             let (cost, missing, _) =
                 DroidPrices::new(PriceTable::Calculate(&pricing)).price(&entry);

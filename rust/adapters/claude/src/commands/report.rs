@@ -4,7 +4,7 @@ use ccusage_core::{
     cli::{
         AgentReportKind, BlocksArgs, ClaudeReport, DailyArgs, SessionArgs, SharedArgs, SortOrder,
     },
-    json_output, print_usage_table, report_with_totals, sort_report_rows,
+    json_output, print_scan_footer, print_usage_table, report_with_totals, sort_report_rows,
     summary::{Bucket, summarize_bucket, summarize_by_day},
     summary_period, totals_json,
 };
@@ -15,9 +15,9 @@ use crate::{
         block_json, filter_blocks_by_date, identify_session_blocks, print_active_block_detail,
         print_blocks_table, sort_blocks,
     },
-    daily::session::load_session_rows,
-    load::load_block_entries,
-    load_daily_summaries, load_entries_since,
+    daily::session::load_session_rows_with_diagnostics,
+    load::load_block_entries_with_diagnostics,
+    load_daily_summaries_with_diagnostics, load_entries_since_with_report_diagnostics,
 };
 
 mod json;
@@ -38,7 +38,11 @@ pub fn run_report(report: ClaudeReport, project: Option<&str>) -> Result<()> {
 
 fn run_daily(args: DailyArgs, project: Option<&str>) -> Result<()> {
     let shared = args.shared.clone();
-    let mut rows = load_daily_summaries(&shared, project, args.instances || project.is_some())?;
+    let (mut rows, diagnostics) = load_daily_summaries_with_diagnostics(
+        &shared,
+        project,
+        args.instances || project.is_some(),
+    )?;
     sort_report_rows(
         &mut rows,
         AgentReportKind::Daily,
@@ -71,19 +75,21 @@ fn run_daily(args: DailyArgs, project: Option<&str>) -> Result<()> {
         args.instances,
         args.project_aliases.as_deref(),
     )?;
+    print_scan_footer(&shared, "Claude", &diagnostics);
     Ok(())
 }
 
 fn run_bucket(shared: SharedArgs, bucket: Bucket, project: Option<&str>) -> Result<()> {
     // NOTE(2026-12-25): The compact reader skips scan statistics. Keep the full loader so --debug reports file and deduplication counts.
-    let mut daily = if shared.debug {
-        let entries = load_entries_since(&shared, project)?
+    let (mut daily, diagnostics) = if shared.debug {
+        let (entries, diagnostics) = load_entries_since_with_report_diagnostics(&shared, project)?;
+        let entries = entries
             .into_iter()
             .map(|entry| entry.entry)
             .collect::<Vec<_>>();
-        summarize_by_day(&entries)?
+        (summarize_by_day(&entries)?, diagnostics)
     } else {
-        load_daily_summaries(&shared, project, false)?
+        load_daily_summaries_with_diagnostics(&shared, project, false)?
     };
     sort_report_rows(
         &mut daily,
@@ -125,6 +131,7 @@ fn run_bucket(shared: SharedArgs, bucket: Bucket, project: Option<&str>) -> Resu
         Bucket::Weekly(_) => ("Claude Code Token Usage Report - Weekly", "Week"),
     };
     print_usage_table(title, col, &buckets, &shared, false, None)?;
+    print_scan_footer(&shared, "Claude", &diagnostics);
     Ok(())
 }
 
@@ -134,7 +141,7 @@ fn run_session(args: SessionArgs, project: Option<&str>) -> Result<()> {
         return run_session_id(&id, &shared);
     }
 
-    let mut rows = load_session_rows(&shared, project)?;
+    let (mut rows, diagnostics) = load_session_rows_with_diagnostics(&shared, project)?;
     rows.retain(|row| {
         row.input_tokens > 0
             || row.output_tokens > 0
@@ -167,11 +174,12 @@ fn run_session(args: SessionArgs, project: Option<&str>) -> Result<()> {
         false,
         None,
     )?;
+    print_scan_footer(&shared, "Claude", &diagnostics);
     Ok(())
 }
 
 fn run_session_id(id: &str, shared: &SharedArgs) -> Result<()> {
-    let mut entries = load_entries_since(shared, None)?;
+    let (mut entries, diagnostics) = load_entries_since_with_report_diagnostics(shared, None)?;
     entries.retain(|entry| {
         entry.recorded_session_id.as_deref() == Some(id) || entry.session_id.as_ref() == id
     });
@@ -183,6 +191,7 @@ fn run_session_id(id: &str, shared: &SharedArgs) -> Result<()> {
             json.print(serde_json::Value::Null)?;
         } else {
             ccusage_core::errln!("No session found with ID: {id}");
+            print_scan_footer(shared, "Claude", &diagnostics);
         }
         return Ok(());
     }
@@ -237,14 +246,16 @@ fn run_session_id(id: &str, shared: &SharedArgs) -> Result<()> {
         shared,
         false,
         None,
-    )
+    )?;
+    print_scan_footer(shared, "Claude", &diagnostics);
+    Ok(())
 }
 
 fn run_blocks(args: BlocksArgs, project: Option<&str>) -> Result<()> {
     let session_duration = args.session_length;
     let shared = args.shared.clone();
     let now = shared.clock.now().into();
-    let entries = load_block_entries(&shared, project)?;
+    let (entries, diagnostics) = load_block_entries_with_diagnostics(&shared, project)?;
     let mut blocks = identify_session_blocks(&entries, session_duration, now)?;
     let window = ReportWindow::from_shared(&shared);
     filter_blocks_by_date(&mut blocks, &window);
@@ -286,13 +297,16 @@ fn run_blocks(args: BlocksArgs, project: Option<&str>) -> Result<()> {
 
     if args.active && blocks.is_empty() {
         ccusage_core::outln!("No active session block found.")?;
+        print_scan_footer(&shared, "Claude", &diagnostics);
         return Ok(());
     }
     if args.active && blocks.len() == 1 {
         print_active_block_detail(&blocks[0], token_limit, &shared, now, window.timezone())?;
+        print_scan_footer(&shared, "Claude", &diagnostics);
         return Ok(());
     }
     print_blocks_table(&blocks, token_limit, &shared, now, window.timezone())?;
+    print_scan_footer(&shared, "Claude", &diagnostics);
     Ok(())
 }
 
@@ -365,7 +379,7 @@ mod tests {
             "projects/project-a/session-a/chat.jsonl": log,
         });
         Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root())
-            .run(|| load_session_rows(&shared, None).unwrap())
+            .run(|| crate::daily::session::load_session_rows(&shared, None).unwrap())
     }
 
     #[test]

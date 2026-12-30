@@ -23,9 +23,12 @@ pub use source::SOURCE;
 
 use advisor::AdvisorUsages;
 use load::{
-    MainThreadSessions, load_daily_summaries, load_daily_summaries_with_detection_progress,
-    load_entries_since, main_thread_sessions, retain_copied_entries,
+    MainThreadSessions, load_daily_summaries_with_detection_progress,
+    load_daily_summaries_with_diagnostics, load_entries_since_with_report_diagnostics,
+    main_thread_sessions, retain_copied_entries,
 };
+#[cfg(test)]
+use load::{load_daily_summaries, load_entries_since};
 use usage_wire::{GuardedUsage, IteratedTokenUsage, Nullable, Rejection, non_null, nullable};
 
 pub(crate) use paths::{

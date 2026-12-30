@@ -20,7 +20,7 @@ use crate::{
 use super::paths::{SourceFile, SourceKind};
 
 pub(super) fn read_file(
-    reader: &mut DocumentReader,
+    reader: &mut DocumentReader<'_>,
     source: &SourceFile,
     mode: CostMode,
     pricing: PriceTable<'_>,

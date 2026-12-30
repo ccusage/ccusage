@@ -38,6 +38,7 @@ pub fn generate_config_schema_json() -> serde_json::Result<String> {
             ("compact", json!(shared_args.compact)),
             ("singleThread", json!(shared_args.single_thread)),
             ("noCost", json!(shared_args.no_cost)),
+            ("stats", json!(shared_args.stats)),
         ],
     );
     let daily = option_properties::<DailySpecificOptions>(&mut generator)?;

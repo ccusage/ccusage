@@ -95,6 +95,10 @@ pub(super) struct Database {
 }
 
 impl Database {
+    pub(super) fn len(&self) -> u64 {
+        self.version.len
+    }
+
     pub(super) fn find(path: &Path) -> Option<Self> {
         // NOTE(2026-12-28, #2954): SQLite resolves links before it names the `-wal` file. Look beside the file it would open.
         let path = path.canonicalize().ok()?;

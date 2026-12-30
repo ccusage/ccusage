@@ -47,6 +47,7 @@ pub fn run(args: AgentCommandArgs) -> Result<()> {
     let sources = paths::codex_usage_sources()?;
     let pricing = report_pricing.get();
     let diagnostics = ccusage_core::Diagnostics::new("codex");
+    let started = std::time::Instant::now();
     let (mut groups, _) = aggregate::load_groups_from_sources_with_diagnostics(
         &sources,
         &shared,
@@ -55,6 +56,7 @@ pub fn run(args: AgentCommandArgs) -> Result<()> {
         pricing,
         &diagnostics,
     )?;
+    diagnostics.record_elapsed(started.elapsed());
     diagnostics.emit(shared.debug);
     let speed = resolve_codex_speed(args.options.codex_speed);
     if let Some(requested_id) = args.session_id {
@@ -82,7 +84,9 @@ pub fn run(args: AgentCommandArgs) -> Result<()> {
         );
         return json.print(output);
     }
-    print_table_from_groups(&groups, args.kind, pricing, speed, &shared)
+    print_table_from_groups(&groups, args.kind, pricing, speed, &shared)?;
+    ccusage_core::print_scan_footer(&shared, "Codex", &diagnostics);
+    Ok(())
 }
 
 #[cfg(test)]

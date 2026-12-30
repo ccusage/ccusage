@@ -50,6 +50,7 @@ pub(super) enum SharedFlag {
     Compact,
     SingleThread,
     NoCost,
+    Stats,
 }
 
 impl SharedFlag {
@@ -71,6 +72,7 @@ impl SharedFlag {
             Self::Compact => shared.compact = true,
             Self::SingleThread => shared.single_thread = true,
             Self::NoCost => shared.no_cost = true,
+            Self::Stats => shared.stats = true,
         }
     }
 }
@@ -111,6 +113,7 @@ pub(super) fn read_shared_flag(parser: &mut ArgParser) -> Result<SharedFlag, Str
         "--compact" => SharedFlag::Compact,
         "--single-thread" => SharedFlag::SingleThread,
         "--no-cost" => SharedFlag::NoCost,
+        "--stats" => SharedFlag::Stats,
         flag => return Err(format!("Unknown option '{flag}'")),
     })
 }

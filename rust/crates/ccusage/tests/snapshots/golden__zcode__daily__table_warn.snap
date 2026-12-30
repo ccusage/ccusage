@@ -48,3 +48,4 @@ WARN  zcode: skipped 1 input and 7 records in 2 inputs (invalid data)
 WARN  Missing embedded pricing for GLM-5.3; cost excludes this model. Run without --offline or update ccusage after pricing is added.
 WARN  Missing embedded pricing for claude-sonnet-4-20250514; cost excludes this model. Run without --offline or update ccusage after pricing is added.
 WARN  Missing embedded pricing for zcode-mystery-1; cost excludes this model. Run without --offline or update ccusage after pricing is added.
+Scanned 8 files (77.8 KB) in [TIME]

@@ -231,7 +231,7 @@ fn aggregate_discovered(
     let mut loaded = read_discovered_files(shared.single_thread, overlap, discover, cost, |file| {
         let source = sources[file.group];
         eligibility
-            .is_none_or(|filter| filter.contains_file(source.dir(), &file.path))
+            .is_none_or(|filter| filter.admit_file(source.dir(), &file.path, diagnostics))
             .then(|| -> Result<_> {
                 let mut metadata = fold_rollout(&seen, None, source, file, reader, &deferred)?;
                 if let Some(meta) = &mut metadata {

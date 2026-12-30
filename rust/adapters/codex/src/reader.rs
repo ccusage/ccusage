@@ -74,6 +74,7 @@ pub(super) fn rollout_policy(capacity: usize, keep_records: bool) -> ReadPolicy 
         } else {
             reject_interruption
         },
+        probe: !keep_records,
         ..ReadPolicy::PLAIN
     }
 }

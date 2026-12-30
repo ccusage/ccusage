@@ -25,7 +25,7 @@ impl<'a> StaleLogs<'a> {
             .cutoff
             .is_some_and(|cutoff| changed_before(path, cutoff));
         if stale {
-            self.diagnostics.skip_stale();
+            self.diagnostics.skip_stale(path);
         }
         stale
     }
@@ -68,11 +68,13 @@ impl<'a> StaleLogs<'a> {
             .filter(|unit| !stale(unit.as_ref(), cutoff))
             .map(&key)
             .collect::<FxHashSet<_>>();
-        let count = units.len();
-        units.retain(|unit| fresh.contains(&key(unit)));
-        if units.len() < count {
-            self.diagnostics.skip_stale();
-        }
+        units.retain(|unit| {
+            let kept = fresh.contains(&key(unit));
+            if !kept {
+                self.diagnostics.skip_stale(unit.as_ref());
+            }
+            kept
+        });
     }
 }
 

@@ -83,20 +83,30 @@ impl SessionGroup<'_> {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn load_session_rows(
     shared: &SharedArgs,
     project: Option<&str>,
 ) -> Result<Vec<UsageSummary>> {
+    load_session_rows_with_diagnostics(shared, project).map(|(rows, _)| rows)
+}
+
+pub(crate) fn load_session_rows_with_diagnostics(
+    shared: &SharedArgs,
+    project: Option<&str>,
+) -> Result<(Vec<UsageSummary>, Diagnostics)> {
     let diagnostics = Diagnostics::new("claude");
+    let started = std::time::Instant::now();
     let mut batches = Vec::new();
     let entries =
         progress::track_usage_load(progress::UsageLoadAgent("Claude"), shared.json, || {
             read_sessions(&mut batches, shared, project_options(project), &diagnostics)
         })?;
+    diagnostics.record_elapsed(started.elapsed());
     diagnostics.emit(shared.debug);
-    Ok(summarize_sessions(
-        entries.entries,
-        &ReportWindow::from_shared(shared),
+    Ok((
+        summarize_sessions(entries.entries, &ReportWindow::from_shared(shared)),
+        diagnostics,
     ))
 }
 

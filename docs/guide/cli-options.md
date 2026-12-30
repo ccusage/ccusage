@@ -134,6 +134,24 @@ The timezone affects how usage is grouped by date. For example, usage at 11 PM U
 - **January 1st** when `--timezone America/New_York` (6 PM EST)
 - **January 2nd** when `--timezone Asia/Tokyo` (8 AM JST next day)
 
+### Scan Statistics
+
+Table reports print a dim one-line scan summary on stderr below the table, showing how many log files were read, their total size, how many older files were skipped by `--since` / `--last`, and the elapsed time (for example, `Scanned 4,218 files (3.42 GB) in 0.41s`).
+
+Pass `--stats` to print a per-agent breakdown of scanned files, skipped older files, total size, and load time, which you can attach to performance reports:
+
+```bash
+# Unified report with per-agent scan breakdown
+ccusage daily --stats
+
+# Focused agent report with scan breakdown
+ccusage codex daily --since 2026-06-01 --stats
+```
+
+A log counts once, even if the report reads it several times. It counts as skipped only if its usage is never read. Elapsed time covers loading, not table rendering. A focused OpenCode report also lists Claude when it reads Claude logs to exclude turns recorded by both.
+
+Scan summaries and `--stats` output are written to stderr and are never emitted in `--json`, `--jq`, or `statusline` output. Set `LOG_LEVEL=0` to suppress the default one-line footer.
+
 ### Debug Options
 
 Get detailed debugging information:

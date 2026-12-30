@@ -40,13 +40,6 @@ pub type LinkedEntry = (LoadedEntry, Option<Arc<str>>);
 pub fn load_entries_with_native_sessions(
     shared: &SharedArgs,
     report_kind: AgentReportKind,
-) -> Result<Vec<LinkedEntry>> {
-    load_entries_with_native_sessions_with_progress(shared, report_kind, ProgressOwner::Source)
-}
-
-pub(super) fn load_entries_with_native_sessions_with_diagnostics(
-    shared: &SharedArgs,
-    report_kind: AgentReportKind,
     owner: ProgressOwner,
     diagnostics: &Diagnostics,
 ) -> Result<Vec<LinkedEntry>> {
@@ -170,6 +163,7 @@ fn load_entries_from_database(
             return;
         }
     };
+    ccusage_adapter_common::sqlite::record_opened(db_path, diagnostics);
     if let Err(error) = connection
         .prepare("SELECT name FROM sqlite_master LIMIT 1")
         .and_then(|mut statement| statement.next())
@@ -339,18 +333,6 @@ impl DateWindow {
     fn admits_payload(self, data: &[u8]) -> bool {
         self.is_unbounded() || message_time_created(data).is_none_or(|millis| self.contains(millis))
     }
-}
-
-fn load_entries_with_native_sessions_with_progress(
-    shared: &SharedArgs,
-    kind: AgentReportKind,
-    owner: ProgressOwner,
-) -> Result<Vec<LinkedEntry>> {
-    let diagnostics = Diagnostics::new("opencode");
-    let entries =
-        load_entries_with_native_sessions_with_diagnostics(shared, kind, owner, &diagnostics)?;
-    diagnostics.emit(shared.debug);
-    Ok(entries)
 }
 
 #[cfg(test)]

@@ -34,7 +34,8 @@ impl Totals {
 pub fn every_report<S: EntrySource>(source: &S, shared: &SharedArgs) -> (Vec<String>, bool) {
     let mut reports = Vec::new();
     for kind in AgentReportKind::ALL {
-        let rows = focused_rows(source, &command(kind, shared)).expect("load the focused report");
+        let (rows, _) =
+            focused_rows(source, &command(kind, shared)).expect("load the focused report");
         reports.push(source.report_json(&rows, kind).to_string());
     }
     let mut skipped = false;
@@ -116,7 +117,7 @@ fn focused_totals<S: EntrySource>(
     kind: AgentReportKind,
     shared: &SharedArgs,
 ) -> Result<Totals, String> {
-    let rows = focused_rows(source, &command(kind, shared))
+    let (rows, _) = focused_rows(source, &command(kind, shared))
         .map_err(|error| format!("focused {kind:?} load failed: {error}"))?;
     let report = source.report_json(&rows, kind);
     let totals = &report["totals"];

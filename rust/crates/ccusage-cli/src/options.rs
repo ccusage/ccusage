@@ -33,6 +33,7 @@ fn option(arg: &str) -> Option<OptionSpec> {
         "--compact" => (false, true),
         "--single-thread" => (false, true),
         "--no-cost" => (false, true),
+        "--stats" => (false, true),
         "-p" | "--project" => (true, false),
         "--project-aliases" => (true, false),
         "-w" | "--start-of-week" => (true, false),

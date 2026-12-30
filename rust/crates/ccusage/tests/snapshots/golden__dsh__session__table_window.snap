@@ -30,3 +30,4 @@ exit: 0
 WARN  dsh: skipped 2 inputs and 2 records in 4 inputs (invalid data)
 WARN  Missing embedded pricing for dsh-mystery-1; cost excludes this model. Run without --offline or update ccusage after pricing is added.
 WARN  Missing embedded pricing for unknown; cost excludes this model. Run without --offline or update ccusage after pricing is added.
+Scanned 10 files (11.2 KB) in [TIME]

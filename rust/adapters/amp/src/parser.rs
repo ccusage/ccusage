@@ -216,7 +216,7 @@ impl ThreadUnit<'_> {
 }
 
 pub(crate) fn read_thread(
-    reader: &mut DocumentReader,
+    reader: &mut DocumentReader<'_>,
     path: &Path,
     tz: &JiffTimeZone,
     pricing: PriceTable<'_>,

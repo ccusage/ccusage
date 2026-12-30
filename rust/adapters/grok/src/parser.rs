@@ -20,7 +20,7 @@ use crate::{
 
 use ccusage_adapter_common::{
     jsonl,
-    units::{UnitError, read_json},
+    units::{DocumentReader, UnitError},
 };
 use ccusage_core::Diagnostics;
 use ccusage_core::fast::LinePrefilter;
@@ -379,7 +379,8 @@ fn load_session_meta(updates: &Path, diagnostics: &Diagnostics) -> SessionMeta {
 
     let summary_path = updates.with_file_name("summary.json");
     let summary = summary_path.is_file().then_some(&summary_path).and_then(|summary_path| {
-        read_json::<GrokSummary>(summary_path)
+        DocumentReader::counting(diagnostics)
+            .read_json::<GrokSummary>(summary_path)
             .inspect_err(|error| {
                 diagnostics.debug_note(
                     summary_path,

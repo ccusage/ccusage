@@ -11,6 +11,10 @@ pub fn stdout_is_terminal() -> bool {
     io::stdout().is_terminal()
 }
 
+pub(crate) fn stderr_is_terminal() -> bool {
+    io::stderr().is_terminal()
+}
+
 pub fn write_stdout(text: fmt::Arguments<'_>) -> io::Result<()> {
     io::stdout().lock().write_fmt(text)
 }

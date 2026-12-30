@@ -1,7 +1,9 @@
+use std::time::Instant;
+
 use ccusage_core::{
     Diagnostics, LoadedEntry, ReportWindow, Result, UsageSummary,
     cli::{AgentCommandArgs, AgentReportKind},
-    json_output, parse_ts_timestamp,
+    json_output, parse_ts_timestamp, print_scan_footer,
     progress::UsageLoadAgent,
     sort_report_rows,
 };
@@ -18,15 +20,20 @@ use crate::{
 pub mod parity;
 
 pub(crate) fn run_focused(source: &dyn EntrySource, args: AgentCommandArgs) -> Result<()> {
-    let rows = focused_rows(source, &args)?;
+    let (rows, diagnostics) = focused_rows(source, &args)?;
     let shared = &args.shared;
     if let Some(json) = json_output(shared) {
         return json.print(source.report(rows, args.kind));
     }
-    source.print_table(&rows, args.kind, shared)
+    source.print_table(&rows, args.kind, shared)?;
+    print_scan_footer(shared, source.descriptor().label, &diagnostics);
+    Ok(())
 }
 
-fn focused_rows(source: &dyn EntrySource, args: &AgentCommandArgs) -> Result<Vec<UsageSummary>> {
+fn focused_rows(
+    source: &dyn EntrySource,
+    args: &AgentCommandArgs,
+) -> Result<(Vec<UsageSummary>, Diagnostics)> {
     let descriptor = source.descriptor();
     let shared = &args.shared;
     let pricing = ReportPricing::for_load(shared, None);
@@ -40,7 +47,9 @@ fn focused_rows(source: &dyn EntrySource, args: &AgentCommandArgs) -> Result<Vec
         options: SourceOptions::from_command(args),
         diagnostics: &diagnostics,
     };
+    let load_started = Instant::now();
     let entries = load(source, &cx, ProgressOwner::Source)?;
+    diagnostics.record_elapsed(load_started.elapsed());
     diagnostics.emit(shared.debug);
     let mut rows = summarize_in_window(descriptor.window, entries, &cx, |entries, kind| {
         source.summarize(
@@ -55,7 +64,7 @@ fn focused_rows(source: &dyn EntrySource, args: &AgentCommandArgs) -> Result<Vec
         |row| source.sort_key(row),
         |row| row.total_cost,
     );
-    Ok(rows)
+    Ok((rows, diagnostics))
 }
 
 pub(crate) fn load_rows(source: &dyn EntrySource, request: &LoadRequest<'_>) -> Result<LoadedRows> {
@@ -72,7 +81,9 @@ pub(crate) fn load_rows(source: &dyn EntrySource, request: &LoadRequest<'_>) -> 
         options: request.options,
         diagnostics: &diagnostics,
     };
+    let load_started = Instant::now();
     let entries = load(source, &cx, request.progress)?;
+    diagnostics.record_elapsed(load_started.elapsed());
     let detected = diagnostics.skipped_stale() || detect(descriptor.detection, &entries);
     let summaries = summarize_in_window(descriptor.window, entries, &cx, |entries, _kind| {
         source.summarize(entries, crate::source::SummaryKind::for_load(request.kind))
@@ -187,6 +198,7 @@ mod tests {
     ) -> Vec<(String, u64)> {
         focused_rows(source, &command(kind, shared.clone()))
             .unwrap()
+            .0
             .into_iter()
             .map(|row| {
                 (

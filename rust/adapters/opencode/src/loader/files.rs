@@ -104,7 +104,7 @@ fn is_channel_db_name(name: &str) -> bool {
 }
 
 fn read_message_file(
-    reader: &mut DocumentReader,
+    reader: &mut DocumentReader<'_>,
     path: &Path,
     tz: &JiffTimeZone,
     mode: CostMode,

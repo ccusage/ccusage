@@ -82,6 +82,8 @@ pub(crate) struct SharedOptions {
     pub(crate) single_thread: Option<bool>,
     /// Hide cost information in table and JSON output.
     pub(crate) no_cost: Option<bool>,
+    /// Show per-agent scan statistics (files, skipped, size, time).
+    pub(crate) stats: Option<bool>,
     /// Runtime pricing overrides keyed by raw model name.
     pub(crate) pricing_overrides: Option<BTreeMap<String, PricingOverride>>,
 }

@@ -308,7 +308,7 @@ pub(crate) fn all_table_columns(
     (headers, columns)
 }
 
-fn agent_label(agent: &str) -> &str {
+pub(crate) fn agent_label(agent: &str) -> &str {
     if agent == "all" {
         return "All";
     }

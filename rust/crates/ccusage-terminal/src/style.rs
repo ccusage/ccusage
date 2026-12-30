@@ -3,6 +3,7 @@ use ccusage_environment::Environment;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Color {
     Blue,
+    Dim,
     Green,
     Grey,
     Red,
@@ -17,13 +18,34 @@ pub struct TerminalStyle {
 }
 
 pub fn color(style: impl Into<TerminalStyle>, value: impl AsRef<str>, color: Color) -> String {
-    let style = style.into();
-    let value = value.as_ref();
-    if !use_color(&style) {
+    color_for_stream(
+        style.into(),
+        value.as_ref(),
+        color,
+        crate::stdout_is_terminal(),
+    )
+}
+
+pub fn color_stderr(
+    style: impl Into<TerminalStyle>,
+    value: impl AsRef<str>,
+    color: Color,
+) -> String {
+    color_for_stream(
+        style.into(),
+        value.as_ref(),
+        color,
+        crate::stderr_is_terminal(),
+    )
+}
+
+fn color_for_stream(style: TerminalStyle, value: &str, color: Color, is_tty: bool) -> String {
+    if !use_color(&style, is_tty) {
         return value.to_string();
     }
     let code = match color {
         Color::Blue => 34,
+        Color::Dim => 2,
         Color::Green => 32,
         Color::Grey => 90,
         Color::Red => 31,
@@ -32,12 +54,12 @@ pub fn color(style: impl Into<TerminalStyle>, value: impl AsRef<str>, color: Col
     format!("\x1b[{code}m{value}\x1b[0m")
 }
 
-fn use_color(style: &TerminalStyle) -> bool {
+fn use_color(style: &TerminalStyle, is_tty: bool) -> bool {
     let environment = Environment::current();
     if style.no_color || environment.var_os("NO_COLOR").is_some() {
         return false;
     }
-    style.color || environment.var_os("FORCE_COLOR").is_some() || crate::stdout_is_terminal()
+    style.color || environment.var_os("FORCE_COLOR").is_some() || is_tty
 }
 
 #[cfg(test)]

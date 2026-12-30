@@ -219,7 +219,7 @@ impl GeminiUsage {
 }
 
 pub(super) fn parse_json_file(
-    reader: &mut DocumentReader,
+    reader: &mut DocumentReader<'_>,
     path: &Path,
     diagnostics: &ccusage_core::Diagnostics,
 ) -> std::result::Result<Vec<GeminiUsageEvent>, UnitError> {
