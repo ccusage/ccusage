@@ -11273,9 +11273,9 @@
 	},
 	"corvex-ai/deepseek-v4.1-flash-1017": {
 		"cost": {
-			"cache_read": 0.001425,
-			"input": 0.076,
-			"output": 0.285
+			"cache_read": 0.0095,
+			"input": 0.285,
+			"output": 1.14
 		},
 		"limit": {
 			"context": 1048576
@@ -13677,6 +13677,19 @@
 			"cache_write": 0.29,
 			"input": 0.29,
 			"output": 0.99
+		},
+		"exactOnly": true,
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "coralbricks"
+	},
+	"deepseek-v4.1-flash-abliterated-fast": {
+		"cost": {
+			"cache_read": 0.06,
+			"cache_write": 0.6,
+			"input": 0.6,
+			"output": 1.99
 		},
 		"exactOnly": true,
 		"limit": {
@@ -18465,6 +18478,19 @@
 		},
 		"provider": "zai"
 	},
+	"glm-5.4-abliterated-value": {
+		"cost": {
+			"cache_read": 0.074,
+			"cache_write": 0.4,
+			"input": 0.4,
+			"output": 1.26
+		},
+		"exactOnly": true,
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "coralbricks"
+	},
 	"glm-5.4-economy": {
 		"cost": {
 			"cache_read": 0.24,
@@ -18476,6 +18502,19 @@
 			"context": 1000000
 		},
 		"provider": "hyper"
+	},
+	"glm-5.4-value": {
+		"cost": {
+			"cache_read": 0.052,
+			"cache_write": 0.28,
+			"input": 0.28,
+			"output": 0.88
+		},
+		"exactOnly": true,
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "coralbricks"
 	},
 	"glm-5.4@eu": {
 		"cost": {
@@ -20173,9 +20212,9 @@
 	},
 	"google/gemma-4-26b-a4b-it:thinking": {
 		"cost": {
-			"cache_read": 0.031875,
-			"input": 0.06375,
-			"output": 0.19125
+			"cache_read": 0.025,
+			"input": 0.049,
+			"output": 0.177
 		},
 		"limit": {
 			"context": 262144
@@ -25269,13 +25308,13 @@
 	},
 	"langchain/raven-1": {
 		"cost": {
-			"input": 0.0018,
+			"input": 0.001875,
 			"output": 0
 		},
 		"limit": {
 			"context": 5000000
 		},
-		"provider": "vercel"
+		"provider": "openrouter"
 	},
 	"levanto/sage2": {
 		"cost": {
@@ -36907,7 +36946,7 @@
 			"output": 0.175
 		},
 		"limit": {
-			"context": 262144
+			"context": 1048576
 		},
 		"provider": "kilo"
 	},
@@ -38045,6 +38084,58 @@
 			"context": 1000000
 		},
 		"provider": "alibaba"
+	},
+	"qwen4-35b-a3b-abliterated": {
+		"cost": {
+			"cache_read": 0.005,
+			"cache_write": 0.04,
+			"input": 0.04,
+			"output": 0.15
+		},
+		"exactOnly": true,
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "coralbricks"
+	},
+	"qwen4-35b-a3b-abliterated-fast": {
+		"cost": {
+			"cache_read": 0.00875,
+			"cache_write": 0.07,
+			"input": 0.07,
+			"output": 0.2625
+		},
+		"exactOnly": true,
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "coralbricks"
+	},
+	"qwen4-35b-a3b-abliterated-value": {
+		"cost": {
+			"cache_read": 0.00375,
+			"cache_write": 0.03,
+			"input": 0.03,
+			"output": 0.1125
+		},
+		"exactOnly": true,
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "coralbricks"
+	},
+	"qwen4-35b-a3b-fast": {
+		"cost": {
+			"cache_read": 0.005,
+			"cache_write": 0.105,
+			"input": 0.105,
+			"output": 0.63
+		},
+		"exactOnly": true,
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "coralbricks"
 	},
 	"qwen4-35b-a3b-uncensored": {
 		"cost": {
@@ -46106,9 +46197,9 @@
 	},
 	"~glm-latest": {
 		"cost": {
-			"cache_read": 0.15,
-			"input": 0.7,
-			"output": 2.2
+			"cache_read": 0.221,
+			"input": 1.19,
+			"output": 3.74
 		},
 		"exactOnly": true,
 		"limit": {
@@ -46340,9 +46431,10 @@
 	},
 	"~kimi-pro-latest": {
 		"cost": {
-			"cache_read": 0.1,
-			"input": 1,
-			"output": 5
+			"cache_read": 0.184,
+			"cache_write": 1.837,
+			"input": 1.837,
+			"output": 9.611
 		},
 		"exactOnly": true,
 		"limit": {
