@@ -1,4 +1,6 @@
-use super::{Device, is_network_share, remote_devices_in};
+use super::{
+    Device, MAX_MOUNTINFO_BYTES, is_network_share, remote_devices_from, remote_devices_in,
+};
 
 #[test]
 fn unc_shares_are_network_paths() {
@@ -117,4 +119,13 @@ fn raw_device_numbers_split_like_glibc() {
             minor: 258
         }
     );
+}
+
+#[test]
+fn an_oversized_mount_table_leaves_every_root_local() {
+    let mount = "64 1 0:10 / /mnt/c rw - 9p C: rw\n";
+    assert_eq!(remote_devices_from(mount.as_bytes()).len(), 1);
+
+    let oversized = mount.repeat(MAX_MOUNTINFO_BYTES as usize / mount.len() + 1);
+    assert!(remote_devices_from(oversized.as_bytes()).is_empty());
 }

@@ -514,6 +514,18 @@ fn parallel_walk_matches_serial_for_nested_trees() {
 }
 
 #[test]
+fn parallel_walk_caps_the_requested_threads() {
+    let fixture = Fixture::new();
+    let root = fixture.create_dir_all("sessions");
+    fixture.write_file("sessions/project/a.jsonl", "");
+
+    assert_eq!(
+        walk_with_threads(&root, usize::MAX).0,
+        walk_with_threads(&root, 1).0
+    );
+}
+
+#[test]
 fn parallel_walk_matches_serial_for_missing_roots() {
     let fixture = Fixture::new();
     assert!(assert_parallel_walk_matches_serial(&fixture.path("missing")).is_empty());

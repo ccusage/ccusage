@@ -60,6 +60,7 @@ pub(crate) fn usage_files(
     visit_usage_files(
         paths,
         project_filter,
+        false,
         &mut |path| files.push(path),
         diagnostics,
     );
@@ -71,7 +72,10 @@ const WALK_THREADS_ENV: &str = "CCUSAGE_WALK_THREADS";
 const LATENCY_BOUND_THREADS: usize = 16;
 
 // NOTE(2026-12-09): Listing a 9P or SMB root waits on one round trip per directory, about 1.8 ms on WSL2 drvfs, so the walk lists directories ahead on several threads there. Local roots stay serial because they gained nothing. CCUSAGE_WALK_THREADS overrides the count.
-fn usage_walk_threads(roots: &[PathBuf]) -> usize {
+fn usage_walk_threads(roots: &[PathBuf], single_thread: bool) -> usize {
+    if single_thread {
+        return 1;
+    }
     Environment::current()
         .var_os(WALK_THREADS_ENV)
         .and_then(|value| value.to_str()?.trim().parse().ok())
@@ -92,11 +96,12 @@ fn latency_bound_threads(roots: &[PathBuf]) -> usize {
 pub(crate) fn visit_usage_files(
     paths: &[PathBuf],
     project_filter: Option<&str>,
+    single_thread: bool,
     visit: &mut dyn FnMut(PathBuf),
     diagnostics: &Diagnostics,
 ) {
     let roots = projects_roots(paths);
-    let walk_threads = usage_walk_threads(&roots);
+    let walk_threads = usage_walk_threads(&roots, single_thread);
     let mut filtered_visit = |file: PathBuf| {
         if project_filter.is_none_or(|filter| {
             extract_project(&file, containing_projects_root(&file, &roots)) == filter
@@ -179,7 +184,15 @@ pub(super) fn read_usage_files_since<T: Send>(
         shared.single_thread,
         threshold,
         &roots,
-        |visit| visit_usage_files(paths, project_filter, visit, diagnostics),
+        |visit| {
+            visit_usage_files(
+                paths,
+                project_filter,
+                shared.single_thread,
+                visit,
+                diagnostics,
+            );
+        },
         read,
     );
     record_pruned(&result.pruned, diagnostics);

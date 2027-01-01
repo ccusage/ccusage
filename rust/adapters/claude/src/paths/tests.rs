@@ -166,6 +166,7 @@ fn the_streaming_walk_reports_an_unreadable_project_directory() {
     super::visit_usage_files(
         &[fixture.root().to_path_buf()],
         None,
+        false,
         &mut |path| files.push(path),
         &diagnostics,
     );

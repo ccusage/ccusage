@@ -13,6 +13,9 @@ use super::{DirListing, list_directory};
 
 type Entries = Vec<(PathBuf, fs::FileType)>;
 
+const MAX_WALK_THREADS: usize = 64;
+const MAX_LISTINGS_AHEAD: usize = 256;
+
 // NOTE(2026-12-09): Workers only list ahead, and skips are recorded when the walk takes a listing in its serial order. A prefetched directory the walk never reaches, after a break or a seen symlink target, must leave no files or diagnostics.
 pub(super) fn with_prefetched_listings(
     threads: usize,
@@ -21,7 +24,7 @@ pub(super) fn with_prefetched_listings(
     let shared = &Shared::default();
     thread::scope(|scope| {
         let _close = CloseOnDrop(shared);
-        for _ in 1..threads {
+        for _ in 1..threads.min(MAX_WALK_THREADS) {
             spawn_scoped_worker(scope, || {
                 let _close = CloseOnPanic(shared);
                 shared.work();
@@ -66,6 +69,7 @@ enum Slot {
 struct State {
     pending: VecDeque<PathBuf>,
     slots: FxHashMap<PathBuf, Slot>,
+    ahead: usize,
     closed: bool,
 }
 
@@ -86,7 +90,9 @@ impl Shared {
         loop {
             state = self
                 .queued
-                .wait_while(state, |state| state.pending.is_empty() && !state.closed)
+                .wait_while(state, |state| {
+                    !state.closed && (state.pending.is_empty() || state.ahead >= MAX_LISTINGS_AHEAD)
+                })
                 .unwrap_or_else(PoisonError::into_inner);
             if state.closed {
                 return;
@@ -98,6 +104,7 @@ impl Shared {
                 continue;
             };
             *slot = Slot::Listing;
+            state.ahead += 1;
             drop(state);
             let listing = list(&dir);
             state = self.lock();
@@ -111,7 +118,11 @@ impl Shared {
         let mut state = self.lock();
         loop {
             match state.slots.remove(dir) {
-                Some(Slot::Listed(listing)) => return listing,
+                Some(Slot::Listed(listing)) => {
+                    state.ahead -= 1;
+                    self.queued.notify_one();
+                    return listing;
+                }
                 Some(Slot::Listing) if !state.closed => {
                     state.slots.insert(dir.to_path_buf(), Slot::Listing);
                     state = self
@@ -134,10 +145,11 @@ impl Shared {
             return;
         }
         let mut queued = 0;
-        for (path, file_type) in entries {
+        // NOTE(2027-01-01, #2811): The walk is depth-first. Queue the newest subdirectories first, in entry order, so the capped listings are the ones it takes next.
+        for (path, file_type) in entries.iter().rev() {
             if file_type.is_dir() && !state.slots.contains_key(path) {
                 state.slots.insert(path.clone(), Slot::Queued);
-                state.pending.push_back(path.clone());
+                state.pending.push_front(path.clone());
                 queued += 1;
             }
         }
@@ -170,5 +182,36 @@ impl Drop for CloseOnPanic<'_> {
         if thread::panicking() {
             self.0.close();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ccusage_test_support::Fixture;
+
+    use super::*;
+
+    #[test]
+    fn workers_stop_listing_ahead_until_the_walk_takes_a_listing() {
+        let fixture = Fixture::new();
+        for index in 0..MAX_LISTINGS_AHEAD * 2 {
+            fixture.create_dir_all(format!("root/{index:04}"));
+        }
+        let _ = with_prefetched_listings(4, |listing| {
+            let diagnostics = Diagnostics::new("test");
+            let children = listing.entries(&fixture.path("root"), &diagnostics);
+            let shared = listing.shared;
+            while shared.lock().ahead < MAX_LISTINGS_AHEAD {
+                thread::yield_now();
+            }
+            thread::sleep(std::time::Duration::from_millis(20));
+            assert_eq!(shared.lock().ahead, MAX_LISTINGS_AHEAD);
+            for (child, _) in &children {
+                listing.entries(child, &diagnostics);
+                assert!(shared.lock().ahead <= MAX_LISTINGS_AHEAD);
+            }
+            assert_eq!(shared.lock().ahead, 0);
+            ControlFlow::Continue(())
+        });
     }
 }

@@ -92,6 +92,10 @@ The `ccusage-file-cache-v1` subdirectory contains unencrypted usage data, includ
 
 `CCUSAGE_TELEMETRY_DISABLED`, `DO_NOT_TRACK`, and `CI` disable the anonymous daily usage ping when their value is non-empty and is neither `0` nor `false`. The comparison ignores surrounding whitespace, and `false` is case-insensitive. `CCUSAGE_TELEMETRY_DEBUG=1` prints the payload instead of sending it. See [Telemetry](/guide/telemetry) for exactly what is sent.
 
+## CCUSAGE_WALK_THREADS
+
+The number of threads that list Claude Code log directories. By default it is 16 when a `projects` directory is on a remote or FUSE mount (Linux, including WSL2 Windows drives) or a network share (Windows), and 1 otherwise. Values above 64 are treated as 64, and `--single-thread` always uses 1.
+
 ## LOG_LEVEL
 
 Controls warnings, progress, and pricing logs. `LOG_LEVEL=0` also hides table titles; table rows and JSON data are unchanged. `--debug` still prints skipped-input details.

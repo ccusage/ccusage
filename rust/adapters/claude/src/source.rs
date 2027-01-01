@@ -143,7 +143,13 @@ fn mirror_claims(
         let window = ReportWindow::from_shared(shared);
         if window.is_unbounded() {
             wanted.retain(|id| !sessions.contains(id));
-            find_unbounded_sessions(project, &mut wanted, &mut sessions, diagnostics)?;
+            find_unbounded_sessions(
+                project,
+                &mut wanted,
+                &mut sessions,
+                shared.single_thread,
+                diagnostics,
+            )?;
         } else {
             sessions.extend(scan_windowed_sessions(
                 &claim_load_options(shared),

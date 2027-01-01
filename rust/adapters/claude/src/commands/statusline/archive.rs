@@ -115,7 +115,13 @@ impl Archive<'_> {
         let dirs = claude_paths().ok()?;
         let roots = projects_roots(&dirs);
         let mut files = Vec::new();
-        visit_usage_files(&dirs, None, &mut |path| files.push(path), &diagnostics);
+        visit_usage_files(
+            &dirs,
+            None,
+            shared.single_thread,
+            &mut |path| files.push(path),
+            &diagnostics,
+        );
         let plan = map_parallel(&files, shared.single_thread, Split::ByCount, |path| {
             let Ok((_, metadata)) = LogFile::open(path).and_then(LogFile::inspect) else {
                 return Read::Rescan;
@@ -217,7 +223,7 @@ pub(super) fn refresh(
             let context = UsageLoadContext::new(shared);
             let mut files = read_discovered_paths(
                 shared.single_thread,
-                |visit| visit_usage_files(&dirs, None, visit, diagnostics),
+                |visit| visit_usage_files(&dirs, None, shared.single_thread, visit, diagnostics),
                 |file| {
                     let root = containing_projects_root(file, &roots);
                     let (rows, metadata) = read_block_file(

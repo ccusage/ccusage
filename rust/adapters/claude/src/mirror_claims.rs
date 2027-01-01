@@ -33,7 +33,13 @@ pub(super) fn read_claiming_files<E: DedupEntry + Send>(
     let paths = claude_paths()?;
     let roots = projects_roots(&paths);
     let mut files = Vec::new();
-    visit_usage_files(&paths, None, &mut |file| files.push(file), diagnostics);
+    visit_usage_files(
+        &paths,
+        None,
+        shared.single_thread,
+        &mut |file| files.push(file),
+        diagnostics,
+    );
     let report_paths = files
         .iter()
         .filter(|file| extract_project(file, containing_projects_root(file, &roots)) == project)
@@ -109,7 +115,7 @@ pub(super) fn scan_windowed_sessions(
     } else {
         read_discovered_paths(
             shared.single_thread,
-            |visit| visit_usage_files(&paths, None, visit, diagnostics),
+            |visit| visit_usage_files(&paths, None, shared.single_thread, visit, diagnostics),
             read,
         )
     };
@@ -129,6 +135,7 @@ pub(super) fn find_unbounded_sessions(
     selected_project: Option<&str>,
     pending: &mut NativeSessions,
     found: &mut MainThreadSessions,
+    single_thread: bool,
     diagnostics: &Diagnostics,
 ) -> Result<()> {
     if pending.is_empty() {
@@ -174,6 +181,7 @@ pub(super) fn find_unbounded_sessions(
     visit_usage_files(
         &paths,
         None,
+        single_thread,
         &mut |file| {
             if pending.is_empty() || visited.contains(&file) {
                 return;

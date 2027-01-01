@@ -412,7 +412,15 @@ pub(super) fn load_entries_with_mode<E: dedupe::DedupEntry + Send, T>(
         let loaded_files = read_shared_paths(
             shared.single_thread,
             options.read_overlap,
-            |visit| visit_usage_files(&paths, project_filter, visit, diagnostics),
+            |visit| {
+                visit_usage_files(
+                    &paths,
+                    project_filter,
+                    shared.single_thread,
+                    visit,
+                    diagnostics,
+                );
+            },
             read,
         );
         debug_log(

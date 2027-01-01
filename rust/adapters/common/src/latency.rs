@@ -1,5 +1,8 @@
 use std::path::Path;
 
+#[cfg(any(target_os = "linux", test))]
+use ccusage_core::bounded::read_bounded_string;
+
 pub fn is_latency_bound(root: &Path) -> bool {
     platform::is_latency_bound(root)
 }
@@ -8,14 +11,12 @@ pub fn is_latency_bound(root: &Path) -> bool {
 mod platform {
     use std::{fs, os::unix::fs::MetadataExt, path::Path, sync::OnceLock};
 
-    use super::{Device, remote_devices_in};
+    use super::{Device, remote_devices_from};
 
     fn remote_devices() -> &'static [Device] {
         static DEVICES: OnceLock<Vec<Device>> = OnceLock::new();
         DEVICES.get_or_init(|| {
-            fs::read_to_string("/proc/self/mountinfo")
-                .map(|mountinfo| remote_devices_in(&mountinfo))
-                .unwrap_or_default()
+            fs::File::open("/proc/self/mountinfo").map_or_else(|_| Vec::new(), remote_devices_from)
         })
     }
 
@@ -85,6 +86,17 @@ impl Device {
             minor: ((dev >> 12) & 0xffff_ff00) | (dev & 0x00ff),
         }
     }
+}
+
+#[cfg(any(target_os = "linux", test))]
+const MAX_MOUNTINFO_BYTES: u64 = 1024 * 1024;
+
+#[cfg(any(target_os = "linux", test))]
+fn remote_devices_from(mountinfo: impl std::io::Read) -> Vec<Device> {
+    let Ok(Some(table)) = read_bounded_string(mountinfo, MAX_MOUNTINFO_BYTES) else {
+        return Vec::new();
+    };
+    remote_devices_in(&table)
 }
 
 #[cfg(any(target_os = "linux", test))]

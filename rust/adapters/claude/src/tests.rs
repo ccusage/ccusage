@@ -488,6 +488,7 @@ fn filters_the_project_relative_to_the_discovered_projects_root() {
         super::visit_usage_files(
             &paths,
             Some("myproj"),
+            false,
             &mut |path| matching.push(path),
             &Diagnostics::new("claude"),
         );
@@ -1825,6 +1826,7 @@ fn single_and_multi_thread_keep_the_same_copy_from_invalid_utf8_project_dirs() {
 
 #[test]
 fn walk_threads_keep_the_loaded_entries_and_their_order() {
+    ccusage_test_support::install_pricing_snapshots();
     let line = |session: &str, request: &str, minute: u32| {
         format!(
             r#"{{"timestamp":"2026-01-02T10:{minute:02}:00Z","sessionId":"{session}","requestId":"{request}","message":{{"id":"msg-{request}","model":"claude-sonnet-4-20250514","usage":{{"input_tokens":{minute},"output_tokens":1}}}}}}"#

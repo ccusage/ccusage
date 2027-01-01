@@ -90,7 +90,15 @@ pub(super) fn load_daily_entries<'a>(
         ccusage_adapter_common::read_shared_paths(
             shared.single_thread,
             options.read_overlap,
-            |visit| visit_usage_files(&paths, project_filter, visit, diagnostics),
+            |visit| {
+                visit_usage_files(
+                    &paths,
+                    project_filter,
+                    shared.single_thread,
+                    visit,
+                    diagnostics,
+                );
+            },
             read,
         )
     };

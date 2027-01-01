@@ -423,6 +423,45 @@ fn daily_reads_a_mixed_shape_line_as_its_direct_entry_and_unwraps_agent_progress
     assert_eq!(json["totals"]["totalCost"], 3.0);
 }
 
+#[test]
+fn walk_threads_keep_the_json_and_table_output() {
+    let fixture = Fixture::new();
+    for project in 0..8 {
+        for (path, request) in [("s.jsonl", 'm'), ("s/subagents/agent.jsonl", 'a')] {
+            fixture.write_file(
+                format!("projects/p{project}/{path}"),
+                format!(
+                    r#"{{"timestamp":"2026-09-15T12:00:00Z","sessionId":"s{project}","requestId":"{request}{project}","costUSD":0.5,"message":{{"id":"{request}{project}","model":"claude-sonnet-4-20250514","usage":{{"input_tokens":10,"output_tokens":2}}}}}}"#
+                ),
+            );
+        }
+    }
+    let run = |args: &[&str], threads: &str| {
+        let mut command = claude_command(&fixture);
+        command.env("CCUSAGE_WALK_THREADS", threads);
+        run_command(command, args, None)
+    };
+
+    for report in [
+        &["claude", "daily"][..],
+        &["claude", "daily", "--since", "20260901"],
+        &["claude", "daily", "--instances"],
+        &["claude", "weekly"],
+        &["claude", "monthly"],
+        &["claude", "session"],
+        &["claude", "blocks"],
+    ] {
+        for format in [&["--offline"][..], &["--offline", "--json"]] {
+            let args = [report, format].concat();
+            assert_eq!(run(&args, "16"), run(&args, "1"), "{args:?}");
+        }
+    }
+    let daily = run(&["claude", "daily", "--offline", "--json"], "16");
+    let report: serde_json::Value = serde_json::from_str(&daily).unwrap();
+    assert_eq!(report["totals"]["inputTokens"], 160);
+    assert_eq!(report["totals"]["totalCost"], 8.0);
+}
+
 #[cfg(unix)]
 #[test]
 fn claude_daily_counts_a_symlinked_project_directory() {
