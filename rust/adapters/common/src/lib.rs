@@ -1,6 +1,8 @@
 use ccusage_core::{LoadedEntry, ReportWindow, cli::SharedArgs};
 
 mod discovery;
+mod drvfs;
+mod latency;
 mod lineage;
 mod parallel;
 mod walk;
@@ -9,6 +11,7 @@ pub use discovery::{
     DiscoverFiles, DiscoveredFile, GroupedRead, ReadOverlap, read_discovered_files,
     read_discovered_paths, read_discovered_paths_with_limit, read_shared_paths,
 };
+pub use drvfs::{Device, windows_drives};
 pub use lineage::fold_parents;
 pub use parallel::{
     ReadSlot, ReadWorkers, Split, flatten_and_sort_entries, map_parallel, plan_reads, worker_count,
