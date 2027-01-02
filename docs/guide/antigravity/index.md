@@ -83,7 +83,10 @@ databases still contribute usage.
   Gemini 3.8 Flash High is reported as `gemini-3.8-flash-high`.
 - **Costs** - `calculate` and `auto` use the pricing catalog when a
   matching model is available. Effort variants use their base model's pricing
-  when the catalog does not list a separate variant. A `-thinking` ID that the
+  when the catalog does not list a separate variant. When a Gemini 3.6, 3.7, or
+  3.8 Flash effort variant falls back this way, direct Gemini API requests use
+  Google's price on the date of the request. Requests recorded as Vertex AI
+  still prefer a Vertex AI listing when one is available. A `-thinking` ID that the
   catalog does not list uses its base model's rate. For families that bill
   thinking at the base rate, such as Gemini and Claude, that is a regular
   match; for any other family the base rate is an
