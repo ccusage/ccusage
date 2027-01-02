@@ -17,7 +17,7 @@ catalogs:
   telemetry:
     '@ark/aot': 3.0.11
     '@cloudflare/workers-types': ^5.20261227.1
-    '@tanstack/charts': ^1.6.1
+    '@tanstack/charts': ^1.7.0
     '@void/svelte': 1.21.1
     arktype: 3.0.11
     hono: ^5.0.6
