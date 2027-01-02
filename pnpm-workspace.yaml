@@ -12,7 +12,7 @@ catalogs:
     cf: 1.4.0
     vitepress: 2.0.0-alpha.21
     vitepress-plugin-group-icons: ^1.8.2
-    vitepress-plugin-llms: ^1.15.0
+    vitepress-plugin-llms: ^1.16.0
     vue: 3.5.48
   telemetry:
     '@ark/aot': 3.0.11
