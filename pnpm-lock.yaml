@@ -202,7 +202,7 @@ catalogs:
       specifier: ^5.0.7
       version: 5.0.7
     svelte:
-      specifier: ^5.63.1
+      specifier: ^5.64.0
       version: 5.64.0
     vite:
       specifier: ^8.4.6
