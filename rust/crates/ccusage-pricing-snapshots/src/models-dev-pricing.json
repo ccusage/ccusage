@@ -20247,9 +20247,9 @@
 	},
 	"google/gemma-4-26b-a4b-it:thinking": {
 		"cost": {
-			"cache_read": 0.012,
-			"input": 0.024,
-			"output": 0.086
+			"cache_read": 0.028125,
+			"input": 0.05625,
+			"output": 0.16875
 		},
 		"limit": {
 			"context": 262144
@@ -30695,9 +30695,9 @@
 	},
 	"nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B-BF16": {
 		"cost": {
-			"cache_read": 0.1,
-			"input": 0.25,
-			"output": 2
+			"cache_read": 0.06,
+			"input": 0.3,
+			"output": 1.2
 		},
 		"limit": {
 			"context": 262144
@@ -41628,6 +41628,17 @@
 			"context": 524288
 		},
 		"provider": "nano-gpt"
+	},
+	"upstage/solar-mini4": {
+		"cost": {
+			"cache_read": 0.005,
+			"input": 0.05,
+			"output": 0.2
+		},
+		"limit": {
+			"context": 524288
+		},
+		"provider": "kilo"
 	},
 	"upstage/solar-pro-4": {
 		"cost": {
