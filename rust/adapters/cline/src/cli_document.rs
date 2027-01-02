@@ -6,7 +6,6 @@ use serde::{
 };
 use serde_json::Value;
 
-/// The assistant rows of a CLI transcript without their `content`, with their positions.
 pub(super) struct CliMessages(pub(super) Vec<(usize, Value)>);
 
 impl<'de> Deserialize<'de> for CliMessages {
@@ -15,7 +14,7 @@ impl<'de> Deserialize<'de> for CliMessages {
     }
 }
 
-// NOTE(2027-01-02): Message content is most of a transcript. Decoding one row at a time keeps a single row's content alive, and every discarded value is still decoded as a `Value` so the same documents are rejected.
+// NOTE(2027-01-02): Message content is most of a transcript. Only assistant rows are kept, without `content` and with their positions. Decoding one row at a time keeps a single row's content alive, and every discarded value is still decoded as a `Value` so the same documents are rejected.
 #[derive(Clone, Copy)]
 enum Level {
     Document,
