@@ -187,7 +187,7 @@ catalogs:
       specifier: 3.0.11
       version: 3.0.11
     '@cloudflare/workers-types':
-      specifier: ^5.20261225.1
+      specifier: ^5.20261227.1
       version: 5.20261227.1
     '@tanstack/charts':
       specifier: ^1.6.1
