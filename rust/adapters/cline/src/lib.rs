@@ -4,6 +4,7 @@ use ccusage_core::{
     parse_ts_timestamp, stored_cost_for_mode,
 };
 
+mod cli_document;
 mod loader;
 mod parser;
 mod paths;

@@ -17,7 +17,10 @@ use crate::{
     LoadedEntry, TimestampMs, TokenUsageRaw, cli::CostMode, date_at, stored_cost_for_mode,
 };
 
-use super::paths::{SourceFile, SourceKind};
+use super::{
+    cli_document::CliMessages,
+    paths::{SourceFile, SourceKind},
+};
 
 pub(super) fn read_file(
     reader: &mut DocumentReader<'_>,
@@ -37,8 +40,8 @@ pub(super) fn read_file(
             parse_extension_messages(messages, source, mode, pricing, timezone, diagnostics)
         }
         SourceKind::Cli => {
-            let root = reader.read_json::<Value>(&source.path)?;
-            parse_cli_messages(&root, source, mode, pricing, timezone, diagnostics)
+            let CliMessages(messages) = reader.read_json(&source.path)?;
+            parse_cli_messages(&messages, source, mode, pricing, timezone, diagnostics)
         }
     })
 }
@@ -111,22 +114,16 @@ fn parse_extension_messages(
 }
 
 fn parse_cli_messages(
-    root: &Value,
+    messages: &[(usize, Value)],
     source: &SourceFile,
     mode: CostMode,
     pricing: PriceTable<'_>,
     timezone: &jiff::tz::TimeZone,
     diagnostics: &Diagnostics,
 ) -> Vec<LoadedEntry> {
-    let Some(messages) = root.get("messages").and_then(Value::as_array) else {
-        return Vec::new();
-    };
     let mut entries = Vec::new();
 
-    for (ordinal, message) in messages.iter().enumerate() {
-        if string_field(message, "role") != Some("assistant") {
-            continue;
-        }
+    for &(ordinal, ref message) in messages {
         let Some(metrics) = message.get("metrics").and_then(Value::as_object) else {
             continue;
         };
@@ -378,6 +375,7 @@ fn string_field_from<'a>(value: &'a serde_json::Map<String, Value>, key: &str) -
 mod tests {
     use super::*;
     use crate::cli::CostMode;
+    use serde::Deserialize;
     use serde_json::json;
     use std::path::PathBuf;
 
@@ -387,6 +385,10 @@ mod tests {
             kind,
             session_id: "task-a".to_string(),
         }
+    }
+
+    fn cli_rows(root: &Value) -> Vec<(usize, Value)> {
+        CliMessages::deserialize(root).unwrap().0
     }
 
     #[test]
@@ -412,6 +414,57 @@ mod tests {
             );
             assert_eq!(result.is_ok(), suffix.is_empty());
             assert_eq!(diagnostics.skipped(SkipKind::InvalidTimestamp), expected);
+        }
+    }
+
+    #[test]
+    fn cli_documents_keep_last_messages_key_and_reject_invalid_discarded_content() {
+        let row = r#"{"role":"assistant","ts":1,"modelInfo":{"id":"example"},"metrics":{"inputTokens":1,"outputTokens":1,"cacheReadTokens":0,"cacheWriteTokens":0}}"#;
+        let fixture = ccusage_test_support::Fixture::new();
+        let read = |document: &str| {
+            let file = SourceFile {
+                path: fixture.write_file("session.messages.json", document),
+                ..source(SourceKind::Cli)
+            };
+            read_file(
+                &mut DocumentReader::default(),
+                &file,
+                CostMode::Display,
+                PriceTable::Display,
+                &jiff::tz::TimeZone::UTC,
+                &Diagnostics::new("cline"),
+            )
+            .map(|entries| entries.len())
+            .ok()
+        };
+
+        for (document, expected) in [
+            (
+                format!(r#"{{"messages":[{row}],"messages":[{row},{row}]}}"#),
+                Some(2),
+            ),
+            (
+                format!(r#"{{"messages":[{row}],"messages":null}}"#),
+                Some(0),
+            ),
+            (format!(r#"{{"messages":{{"a":{row}}}}}"#), Some(0)),
+            (
+                format!(
+                    r#"{{"messages":[{}]}}"#,
+                    row.replace("\"assistant\"", "\" assistant \"")
+                ),
+                Some(1),
+            ),
+            (format!("[{row}]"), Some(0)),
+            ("7".to_string(), Some(0)),
+            (
+                format!(r#"{{"messages":[{{"role":"user","content":"\udc00"}},{row}]}}"#),
+                None,
+            ),
+            (format!(r#"{{"messages":[{row}],"other":"\udc00"}}"#), None),
+            (format!(r#"{{"messages":[{row}]}} false"#), None),
+        ] {
+            assert_eq!(read(&document), expected, "{document}");
         }
     }
 
@@ -772,7 +825,7 @@ mod tests {
         });
 
         let entries = parse_cli_messages(
-            &root,
+            &cli_rows(&root),
             &source(SourceKind::Cli),
             CostMode::Auto,
             PriceTable::Auto(&ccusage_core::PricingMap::load_embedded()),
@@ -816,7 +869,7 @@ mod tests {
         });
 
         let entries = parse_cli_messages(
-            &root,
+            &cli_rows(&root),
             &source(SourceKind::Cli),
             CostMode::Auto,
             PriceTable::Auto(&ccusage_core::PricingMap::load_embedded()),
@@ -853,7 +906,7 @@ mod tests {
         let pricing = ccusage_core::PricingMap::load_embedded();
 
         let entries = parse_cli_messages(
-            &root,
+            &cli_rows(&root),
             &source(SourceKind::Cli),
             CostMode::Auto,
             PriceTable::Auto(&pricing),
@@ -894,7 +947,7 @@ mod tests {
         let pricing = ccusage_core::PricingMap::load_embedded();
 
         let auto = parse_cli_messages(
-            &root,
+            &cli_rows(&root),
             &source,
             CostMode::Auto,
             PriceTable::Auto(&pricing),
@@ -902,7 +955,7 @@ mod tests {
             &Diagnostics::new("cline"),
         );
         let display = parse_cli_messages(
-            &root,
+            &cli_rows(&root),
             &source,
             CostMode::Display,
             PriceTable::Display,
@@ -910,7 +963,7 @@ mod tests {
             &Diagnostics::new("cline"),
         );
         let calculate = parse_cli_messages(
-            &root,
+            &cli_rows(&root),
             &source,
             CostMode::Calculate,
             PriceTable::Calculate(&pricing),
@@ -941,7 +994,7 @@ mod tests {
         let pricing = ccusage_core::PricingMap::load_embedded();
 
         let auto = parse_cli_messages(
-            &root,
+            &cli_rows(&root),
             &source,
             CostMode::Auto,
             PriceTable::Auto(&pricing),
@@ -949,7 +1002,7 @@ mod tests {
             &Diagnostics::new("cline"),
         );
         let display = parse_cli_messages(
-            &root,
+            &cli_rows(&root),
             &source,
             CostMode::Display,
             PriceTable::Display,
@@ -957,7 +1010,7 @@ mod tests {
             &Diagnostics::new("cline"),
         );
         let calculate = parse_cli_messages(
-            &root,
+            &cli_rows(&root),
             &source,
             CostMode::Calculate,
             PriceTable::Calculate(&pricing),
@@ -986,7 +1039,7 @@ mod tests {
         let pricing = ccusage_core::PricingMap::load_embedded();
 
         let entries = parse_cli_messages(
-            &root,
+            &cli_rows(&root),
             &source(SourceKind::Cli),
             CostMode::Auto,
             PriceTable::Auto(&pricing),
