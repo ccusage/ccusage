@@ -21,7 +21,7 @@ catalogs:
     '@void/svelte': 1.21.1
     arktype: 3.0.11
     hono: ^5.0.6
-    svelte: ^5.63.0
+    svelte: ^5.63.1
     vite: ^8.4.6
     vitest: ^5.1.2
     void: 1.21.1
