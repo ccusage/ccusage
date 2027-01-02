@@ -75,6 +75,16 @@ For directory variables, a blank override falls back to the default locations, a
 
 Specifies where ccusage should look for Claude Code data. See [Claude Code](/guide/claude/) for default paths, multiple-directory behavior, and Claude-specific examples.
 
+## CCUSAGE_IO_THREADS
+
+Sets how many files ccusage reads at once from a Windows drive under WSL2, such as `/mnt/c`. The default is 64, or the CPU core count if that is higher. A count higher than the usual one only applies after the first 256 files found, so small log directories are read as on any other disk. A lower one applies as soon as a file on a Windows drive is found. Each source being read has its own count, so a report over several sources can use that many readers per source. Lower it if a report uses too much memory:
+
+```sh
+CCUSAGE_IO_THREADS=16 ccusage daily
+```
+
+The value must be a positive whole number; anything else is ignored. Once a source has a file on a Windows drive, the count also applies to that source's files on other disks. Sources with no such file ignore it, and `--single-thread` reads one file at a time regardless.
+
 ## CCUSAGE_INDEX_DIR
 
 On Unix, set this variable to an existing, private directory to speed up repeated [Codex reports](/guide/codex/) over compressed `.jsonl.zst` files. The index is off by default. Use an absolute path without symbolic links or `..` components. You must own the directory and only your account may write to it.

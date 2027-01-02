@@ -1,6 +1,168 @@
 use std::path::PathBuf;
 
+use ccusage_core::cli::environment::Environment;
 use ccusage_test_support::Fixture;
+
+use crate::latency::DriveProbe;
+
+fn native_pool(readers: usize) -> super::ReaderPool {
+    super::ReaderPool {
+        native: readers,
+        windows_drive: readers,
+    }
+}
+
+// NOTE(2027-01-02): Each reader holds its first file until `expected` readers hold one. A smaller pool then times out.
+fn concurrent_readers(
+    pool: super::ReaderPool,
+    detect: Option<fn(&std::path::Path) -> bool>,
+    expected: usize,
+) -> usize {
+    use std::sync::{Condvar, Mutex};
+
+    let held = Mutex::new(0);
+    let all_held = Condvar::new();
+    super::read_discovered_in_parallel(
+        super::plan_reads(false, pool.native.max(pool.windows_drive), None).unwrap(),
+        pool,
+        DriveProbe::with_detector(detect),
+        super::ReadWorkload::PlainPaths(usize::MAX),
+        None,
+        &mut |emit| {
+            let files = super::FILES_BEFORE_DRIVE_READERS + 128;
+            (0..files).for_each(|_| emit(0, PathBuf::from("dir/file")));
+        },
+        &|files| {
+            if files.next().is_some() {
+                let mut count = held.lock().unwrap();
+                *count += 1;
+                all_held.notify_all();
+                let timeout = std::time::Duration::from_secs(5);
+                let (_guard, wait) = all_held
+                    .wait_timeout_while(count, timeout, |count| *count < expected)
+                    .unwrap();
+                assert!(!wait.timed_out(), "fewer than {expected} readers started");
+            }
+            files.for_each(drop);
+        },
+    );
+    held.into_inner().unwrap()
+}
+
+#[test]
+fn only_a_windows_drive_changes_the_reader_count() {
+    let pool = super::ReaderPool {
+        native: 2,
+        windows_drive: 64,
+    };
+    assert_eq!(concurrent_readers(pool, Some(|_| true), 64), 64);
+    assert_eq!(concurrent_readers(pool, Some(|_| false), 2), 2);
+    assert_eq!(concurrent_readers(pool, None, 2), 2);
+
+    let lowered = super::ReaderPool {
+        native: 8,
+        windows_drive: 3,
+    };
+    assert_eq!(concurrent_readers(lowered, Some(|_| true), 3), 3);
+}
+
+#[test]
+fn a_few_files_on_a_windows_drive_keep_the_native_readers() {
+    use std::{collections::HashSet, sync::Mutex, thread};
+
+    let pool = super::ReaderPool {
+        native: 2,
+        windows_drive: 64,
+    };
+    let readers = Mutex::new(HashSet::new());
+
+    super::read_discovered_in_parallel(
+        super::plan_reads(false, 64, None).unwrap(),
+        pool,
+        DriveProbe::with_detector(Some(|_| true)),
+        super::ReadWorkload::PlainPaths(usize::MAX),
+        None,
+        &mut |emit| {
+            let files = super::FILES_BEFORE_DRIVE_READERS;
+            (0..files).for_each(|_| emit(0, PathBuf::from("dir/file")));
+        },
+        &|files| {
+            for _file in files {
+                readers.lock().unwrap().insert(thread::current().id());
+            }
+        },
+    );
+
+    assert!(readers.into_inner().unwrap().len() <= 2);
+}
+
+#[test]
+fn a_reader_limit_holds_on_a_windows_drive() {
+    let drive = DriveProbe::with_detector(Some(|_| true));
+    let workload = super::ReadWorkload::PlainPaths(6);
+
+    let pool = Environment::with_vars([("CCUSAGE_IO_THREADS", None)])
+        .run(|| super::ReaderPool::new(workload, 4, 4, &drive));
+
+    assert_eq!((pool.native, pool.windows_drive), (4, 6));
+}
+
+#[test]
+fn a_grouped_pool_on_a_windows_drive_uses_every_core() {
+    let drive = DriveProbe::with_detector(Some(|_| true));
+    let workload = super::ReadWorkload::GroupedFiles(&|_, _| None);
+
+    let pool = Environment::with_vars([("CCUSAGE_IO_THREADS", None)])
+        .run(|| super::ReaderPool::new(workload, 64, 96, &drive));
+
+    assert_eq!((pool.native, pool.windows_drive), (64, 96));
+}
+
+#[test]
+fn a_lower_windows_drive_count_retires_native_readers() {
+    use std::{
+        collections::HashSet,
+        sync::{Condvar, Mutex},
+        thread,
+    };
+
+    let pool = super::ReaderPool {
+        native: 8,
+        windows_drive: 3,
+    };
+    let drive_readers = Mutex::new(HashSet::new());
+    let joined = Condvar::new();
+    let read = Mutex::new(0);
+
+    super::read_discovered_in_parallel(
+        super::plan_reads(false, 8, None).unwrap(),
+        pool,
+        DriveProbe::with_detector(Some(|path| path.starts_with("drive"))),
+        super::ReadWorkload::PlainPaths(usize::MAX),
+        None,
+        &mut |emit| {
+            (0..64).for_each(|_| emit(0, PathBuf::from("disk/file")));
+            (0..64).for_each(|_| emit(0, PathBuf::from("drive/file")));
+        },
+        &|files| {
+            for file in files {
+                if file.path.starts_with("drive") {
+                    let mut readers = drive_readers.lock().unwrap();
+                    // NOTE(2027-01-02): Readers hold their first drive file. A reader left running past the limit then takes one and shows up.
+                    if readers.insert(thread::current().id()) {
+                        joined.notify_all();
+                        let timeout = std::time::Duration::from_secs(1);
+                        drop(joined.wait_timeout_while(readers, timeout, |seen| seen.len() <= 3));
+                    }
+                }
+                *read.lock().unwrap() += 1;
+            }
+        },
+    );
+
+    assert_eq!(drive_readers.into_inner().unwrap().len(), 3);
+    assert_eq!(read.into_inner().unwrap(), 128);
+}
 
 #[test]
 fn reads_every_discovered_file_once() {
@@ -169,6 +331,8 @@ fn mostly_plain_rollouts_release_the_other_pool_during_discovery() {
         let overlap = super::ReadOverlap::default();
         super::read_discovered_in_parallel(
             super::plan_reads(false, 3, None).unwrap(),
+            native_pool(3),
+            DriveProbe::with_detector(None),
             super::ReadWorkload::GroupedFiles(&|_, _| None),
             Some(&overlap),
             &mut |visit| {
@@ -288,6 +452,8 @@ fn a_parallel_read_takes_a_large_file_ahead_of_earlier_small_ones() {
     };
     super::read_discovered_in_parallel(
         super::plan_reads(false, 1, None).unwrap(),
+        native_pool(1),
+        DriveProbe::with_detector(None),
         super::ReadWorkload::GroupedFiles(&cost),
         None,
         &mut |emit| {

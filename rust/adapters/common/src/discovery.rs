@@ -10,6 +10,7 @@ use std::{
 
 use crate::{
     ReadWorkers,
+    latency::{DriveProbe, FILES_BEFORE_DRIVE_READERS, windows_drive_readers},
     parallel::{grouped_workers, wake_path_reader},
     plan_reads,
 };
@@ -152,7 +153,9 @@ fn collect_discovered<T: Send>(
         ReadWorkload::PlainPaths(limit) => available.min(limit),
         ReadWorkload::GroupedFiles(_) => grouped_workers(available),
     };
-    let Some(readers) = plan_reads(single_thread, count, None) else {
+    let drive = DriveProbe::new();
+    let pool = ReaderPool::new(workload, count, available, &drive);
+    let Some(readers) = plan_reads(single_thread, pool.native.max(pool.windows_drive), None) else {
         let mut results = Vec::new();
         index_discovered(discover, &mut |file| results.push(read(file)));
         return results;
@@ -166,7 +169,7 @@ fn collect_discovered<T: Send>(
             .unwrap_or_else(PoisonError::into_inner)
             .push(results);
     };
-    read_discovered_in_parallel(readers, workload, overlap, discover, &consume);
+    read_discovered_in_parallel(readers, pool, drive, workload, overlap, discover, &consume);
     let batches = batches.into_inner().unwrap_or_else(PoisonError::into_inner);
     let mut results = Vec::with_capacity(batches.iter().map(Vec::len).sum());
     for batch in batches {
@@ -185,15 +188,44 @@ fn index_discovered(discover: &mut DiscoverFiles<'_>, emit: &mut dyn FnMut(Disco
 
 type ConsumeFiles<'a> = dyn Fn(&mut dyn Iterator<Item = DiscoveredFile>) + Sync + 'a;
 
+#[derive(Clone, Copy)]
+struct ReaderPool {
+    native: usize,
+    windows_drive: usize,
+}
+
+impl ReaderPool {
+    fn new(workload: ReadWorkload<'_>, native: usize, cores: usize, drive: &DriveProbe) -> Self {
+        let limit = match workload {
+            ReadWorkload::PlainPaths(limit) => limit,
+            ReadWorkload::GroupedFiles(_) => usize::MAX,
+        };
+        let windows_drive = if native > 0 && drive.is_possible() {
+            windows_drive_readers(cores).min(limit)
+        } else {
+            native
+        };
+        Self {
+            native,
+            windows_drive,
+        }
+    }
+}
+
 #[inline(never)]
 fn read_discovered_in_parallel(
     mut readers: ReadWorkers,
+    pool: ReaderPool,
+    mut drive: DriveProbe,
     workload: ReadWorkload<'_>,
     overlap: Option<&ReadOverlap>,
     discover: &mut DiscoverFiles<'_>,
     consume: &ConsumeFiles<'_>,
 ) {
-    let workers = readers.count();
+    let planned = readers.count();
+    let workers = pool.native;
+    let mut allowed = pool.native;
+    let mut on_drive = false;
     let queue = &WorkQueue::new(workload, workers);
     let mut compressed = 0;
     thread::scope(|scope| {
@@ -202,9 +234,19 @@ fn read_discovered_in_parallel(
             producer: true,
         };
         index_discovered(discover, &mut |file| {
+            if drive.first_on_windows_drive(&file.path) {
+                on_drive = true;
+                if pool.windows_drive < allowed {
+                    allowed = pool.windows_drive;
+                    queue.retire((planned - readers.count()).saturating_sub(allowed));
+                }
+            }
+            if on_drive && file.index >= FILES_BEFORE_DRIVE_READERS {
+                allowed = pool.windows_drive;
+            }
             let hold = overlap.is_some_and(|overlap| match workload {
                 ReadWorkload::PlainPaths(_) => {
-                    overlap.holds_back(workers, workers - readers.count())
+                    overlap.holds_back(workers, planned - readers.count())
                 }
                 ReadWorkload::GroupedFiles(_) => {
                     // NOTE(2026-12-27): With plain files two full pools run faster. Sample one file per reader plus one queue before lifting the cap.
@@ -219,7 +261,10 @@ fn read_discovered_in_parallel(
                     false
                 }
             });
-            if !hold && let Some(slot) = readers.take_slot() {
+            if !hold
+                && planned - readers.count() < allowed
+                && let Some(slot) = readers.take_slot()
+            {
                 slot.spawn(scope, || {
                     let _worker = QueueLifetime {
                         queue,
@@ -228,7 +273,7 @@ fn read_discovered_in_parallel(
                     consume(&mut std::iter::from_fn(|| queue.pop()));
                 });
             }
-            queue.push(file, workers - readers.count());
+            queue.push(file, (planned - readers.count()).min(allowed));
         });
         if let ReadWorkload::GroupedFiles(cost) = workload {
             queue.promote_large(cost);
@@ -248,6 +293,7 @@ struct QueueState {
     pending: VecDeque<DiscoveredFile>,
     closed: bool,
     waiting_readers: usize,
+    retiring: usize,
 }
 
 impl WorkQueue {
@@ -264,6 +310,7 @@ impl WorkQueue {
                 pending: VecDeque::with_capacity(workers.min(PLAIN_PATH_BACKLOG)),
                 closed: false,
                 waiting_readers: 0,
+                retiring: 0,
             }),
             readable: Condvar::new(),
             writable: Condvar::new(),
@@ -291,15 +338,37 @@ impl WorkQueue {
         }
     }
 
+    // NOTE(2027-01-02): The next `readers` calls to `pop` end their reader. Lowering the spawn cap alone keeps the readers already started.
+    fn retire(&self, readers: usize) {
+        if readers > 0 {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.retiring += readers;
+            drop(state);
+            self.readable.notify_all();
+        }
+    }
+
     fn pop(&self) -> Option<DiscoveredFile> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.is_empty() && !state.closed {
+        if state.retiring == 0 && state.is_empty() && !state.closed {
             state.waiting_readers += 1;
             state = self
                 .readable
-                .wait_while(state, |state| state.is_empty() && !state.closed)
+                .wait_while(state, |state| {
+                    state.retiring == 0 && state.is_empty() && !state.closed
+                })
                 .unwrap_or_else(PoisonError::into_inner);
             state.waiting_readers -= 1;
+        }
+        if state.retiring > 0 {
+            state.retiring -= 1;
+            let queued = !state.is_empty();
+            drop(state);
+            // NOTE(2027-01-02): Pass the wakeup on. This reader may have taken the one meant for a reader that stays.
+            if queued {
+                self.readable.notify_one();
+            }
+            return None;
         }
         let wake_producer = self.capacity == Some(state.pending.len());
         let file = match state.large.pop_front() {
