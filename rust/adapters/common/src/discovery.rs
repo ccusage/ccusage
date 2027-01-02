@@ -154,7 +154,7 @@ fn collect_discovered<T: Send>(
         ReadWorkload::GroupedFiles(_) => grouped_workers(available),
     };
     let drive = DriveProbe::new();
-    let pool = ReaderPool::new(workload, count, &drive);
+    let pool = ReaderPool::new(workload, count, available, &drive);
     let Some(readers) = plan_reads(single_thread, pool.native.max(pool.windows_drive), None) else {
         let mut results = Vec::new();
         index_discovered(discover, &mut |file| results.push(read(file)));
@@ -195,13 +195,13 @@ struct ReaderPool {
 }
 
 impl ReaderPool {
-    fn new(workload: ReadWorkload<'_>, native: usize, drive: &DriveProbe) -> Self {
+    fn new(workload: ReadWorkload<'_>, native: usize, cores: usize, drive: &DriveProbe) -> Self {
         let limit = match workload {
             ReadWorkload::PlainPaths(limit) => limit,
             ReadWorkload::GroupedFiles(_) => usize::MAX,
         };
         let windows_drive = if native > 0 && drive.is_possible() {
-            windows_drive_readers(native).min(limit)
+            windows_drive_readers(cores).min(limit)
         } else {
             native
         };
@@ -235,6 +235,7 @@ fn read_discovered_in_parallel(
         index_discovered(discover, &mut |file| {
             if drive.first_on_windows_drive(&file.path) {
                 allowed = pool.windows_drive;
+                queue.retire((planned - readers.count()).saturating_sub(allowed));
             }
             let hold = overlap.is_some_and(|overlap| match workload {
                 ReadWorkload::PlainPaths(_) => {
@@ -265,7 +266,7 @@ fn read_discovered_in_parallel(
                     consume(&mut std::iter::from_fn(|| queue.pop()));
                 });
             }
-            queue.push(file, planned - readers.count());
+            queue.push(file, (planned - readers.count()).min(allowed));
         });
         if let ReadWorkload::GroupedFiles(cost) = workload {
             queue.promote_large(cost);
@@ -285,6 +286,7 @@ struct QueueState {
     pending: VecDeque<DiscoveredFile>,
     closed: bool,
     waiting_readers: usize,
+    retiring: usize,
 }
 
 impl WorkQueue {
@@ -301,6 +303,7 @@ impl WorkQueue {
                 pending: VecDeque::with_capacity(workers.min(PLAIN_PATH_BACKLOG)),
                 closed: false,
                 waiting_readers: 0,
+                retiring: 0,
             }),
             readable: Condvar::new(),
             writable: Condvar::new(),
@@ -328,15 +331,37 @@ impl WorkQueue {
         }
     }
 
+    // NOTE(2027-01-02): The next `readers` calls to `pop` end their reader. Lowering the spawn cap alone keeps the readers already started.
+    fn retire(&self, readers: usize) {
+        if readers > 0 {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.retiring += readers;
+            drop(state);
+            self.readable.notify_all();
+        }
+    }
+
     fn pop(&self) -> Option<DiscoveredFile> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.is_empty() && !state.closed {
+        if state.retiring == 0 && state.is_empty() && !state.closed {
             state.waiting_readers += 1;
             state = self
                 .readable
-                .wait_while(state, |state| state.is_empty() && !state.closed)
+                .wait_while(state, |state| {
+                    state.retiring == 0 && state.is_empty() && !state.closed
+                })
                 .unwrap_or_else(PoisonError::into_inner);
             state.waiting_readers -= 1;
+        }
+        if state.retiring > 0 {
+            state.retiring -= 1;
+            let queued = !state.is_empty();
+            drop(state);
+            // NOTE(2027-01-02): Pass the wakeup on. This reader may have taken the one meant for a reader that stays.
+            if queued {
+                self.readable.notify_one();
+            }
+            return None;
         }
         let wake_producer = self.capacity == Some(state.pending.len());
         let file = match state.large.pop_front() {

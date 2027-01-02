@@ -42,7 +42,8 @@ impl DriveProbe {
         if self.checked.as_deref() == Some(dir) {
             return false;
         }
-        if detect(dir) {
+        // NOTE(2027-01-02): Ask about the file, not its directory. A file symlink can point onto a Windows drive.
+        if detect(file) {
             self.detect = None;
             return true;
         }
@@ -78,8 +79,8 @@ mod platform {
         !drives().is_empty()
     }
 
-    pub(super) fn is_on_windows_drive(dir: &Path) -> bool {
-        std::fs::metadata(dir).is_ok_and(|metadata| {
+    pub(super) fn is_on_windows_drive(path: &Path) -> bool {
+        std::fs::metadata(path).is_ok_and(|metadata| {
             let dev = metadata.dev();
             drives().contains(&(rustix::fs::major(dev), rustix::fs::minor(dev)))
         })
@@ -94,7 +95,7 @@ mod platform {
         false
     }
 
-    pub(super) fn is_on_windows_drive(_dir: &Path) -> bool {
+    pub(super) fn is_on_windows_drive(_path: &Path) -> bool {
         false
     }
 }
@@ -121,6 +122,13 @@ mod tests {
                 assert_eq!(windows_drive_readers(4), 64, "{invalid}");
             });
         }
+    }
+
+    #[test]
+    fn asks_about_the_file_so_that_file_symlinks_are_followed() {
+        let mut probe = DriveProbe::with_detector(Some(|path| path.ends_with("linked.jsonl")));
+
+        assert!(probe.first_on_windows_drive(Path::new("disk/linked.jsonl")));
     }
 
     #[test]

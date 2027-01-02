@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use ccusage_core::cli::environment::Environment;
 use ccusage_test_support::Fixture;
 
 use crate::latency::DriveProbe;
@@ -64,9 +65,56 @@ fn a_reader_limit_holds_on_a_windows_drive() {
     let drive = DriveProbe::with_detector(Some(|_| true));
     let workload = super::ReadWorkload::PlainPaths(6);
 
-    let pool = super::ReaderPool::new(workload, 4, &drive);
+    let pool = Environment::with_vars([("CCUSAGE_IO_THREADS", None)])
+        .run(|| super::ReaderPool::new(workload, 4, 4, &drive));
 
     assert_eq!((pool.native, pool.windows_drive), (4, 6));
+}
+
+#[test]
+fn a_grouped_pool_on_a_windows_drive_uses_every_core() {
+    let drive = DriveProbe::with_detector(Some(|_| true));
+    let workload = super::ReadWorkload::GroupedFiles(&|_, _| None);
+
+    let pool = Environment::with_vars([("CCUSAGE_IO_THREADS", None)])
+        .run(|| super::ReaderPool::new(workload, 64, 96, &drive));
+
+    assert_eq!((pool.native, pool.windows_drive), (64, 96));
+}
+
+#[test]
+fn a_lower_windows_drive_count_retires_native_readers() {
+    use std::{collections::HashSet, sync::Mutex, thread};
+
+    let pool = super::ReaderPool {
+        native: 8,
+        windows_drive: 3,
+    };
+    let drive_readers = Mutex::new(HashSet::new());
+    let read = Mutex::new(0);
+
+    super::read_discovered_in_parallel(
+        super::plan_reads(false, 8, None).unwrap(),
+        pool,
+        DriveProbe::with_detector(Some(|path| path.starts_with("drive"))),
+        super::ReadWorkload::PlainPaths(usize::MAX),
+        None,
+        &mut |emit| {
+            (0..64).for_each(|_| emit(0, PathBuf::from("disk/file")));
+            (0..64).for_each(|_| emit(0, PathBuf::from("drive/file")));
+        },
+        &|files| {
+            for file in files {
+                if file.path.starts_with("drive") {
+                    drive_readers.lock().unwrap().insert(thread::current().id());
+                }
+                *read.lock().unwrap() += 1;
+            }
+        },
+    );
+
+    assert!(drive_readers.into_inner().unwrap().len() <= 3);
+    assert_eq!(read.into_inner().unwrap(), 128);
 }
 
 #[test]
