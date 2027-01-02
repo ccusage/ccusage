@@ -148,11 +148,12 @@ fn a_lower_windows_drive_count_retires_native_readers() {
             for file in files {
                 if file.path.starts_with("drive") {
                     let mut readers = drive_readers.lock().unwrap();
-                    readers.insert(thread::current().id());
-                    joined.notify_all();
                     // NOTE(2027-01-02): Readers hold their first drive file. A reader left running past the limit then takes one and shows up.
-                    let timeout = std::time::Duration::from_secs(1);
-                    drop(joined.wait_timeout_while(readers, timeout, |readers| readers.len() <= 3));
+                    if readers.insert(thread::current().id()) {
+                        joined.notify_all();
+                        let timeout = std::time::Duration::from_secs(1);
+                        drop(joined.wait_timeout_while(readers, timeout, |seen| seen.len() <= 3));
+                    }
                 }
                 *read.lock().unwrap() += 1;
             }
