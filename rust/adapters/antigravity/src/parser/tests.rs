@@ -1,6 +1,6 @@
 use super::model::{
-    API_PROVIDER_GOOGLE_GEMINI, API_PROVIDER_GOOGLE_VERTEX, model_candidates, model_from_id,
-    normalize_antigravity_model, price_antigravity,
+    API_PROVIDER_GOOGLE_EVERGREEN, API_PROVIDER_GOOGLE_GEMINI, API_PROVIDER_GOOGLE_VERTEX,
+    model_candidates, model_from_id, normalize_antigravity_model, price_antigravity,
 };
 use super::proto::{
     ProtoField, ProtoValue, field_bytes, field_bytes_all, field_text, field_varint,
@@ -234,8 +234,6 @@ fn only_google_providers_receive_google_model_candidates() {
             bare,
             "google/gemini-unpriced".to_string(),
             "gemini/gemini-unpriced".to_string(),
-            "vertex_ai/gemini-unpriced".to_string(),
-            "openrouter/google/gemini-unpriced".to_string(),
         ]
     );
     assert_eq!(
@@ -542,15 +540,53 @@ fn newer_gemini_effort_variants_fall_back_to_base_pricing() {
             "gemini-3.7-flash-medium".to_string(),
             "google/gemini-3.7-flash-medium".to_string(),
             "gemini/gemini-3.7-flash-medium".to_string(),
-            "vertex_ai/gemini-3.7-flash-medium".to_string(),
-            "openrouter/google/gemini-3.7-flash-medium".to_string(),
             "gemini-3.7-flash".to_string(),
             "google/gemini-3.7-flash".to_string(),
             "gemini/gemini-3.7-flash".to_string(),
-            "vertex_ai/gemini-3.7-flash".to_string(),
-            "openrouter/google/gemini-3.7-flash".to_string(),
         ]
     );
+}
+
+#[test]
+fn google_served_effort_variants_follow_the_gemini_flash_schedule() {
+    ccusage_test_support::install_pricing_snapshots();
+    let mut pricing = ccusage_core::PricingMap::default();
+    assert_eq!(
+        pricing.load_json(
+            r#"{
+                "gemini/gemini-3.8-flash": {"litellm_provider": "gemini", "input_cost_per_token": 1.5e-6, "output_cost_per_token": 7.5e-6, "cache_read_input_token_cost": 0.15e-6},
+                "vertex_ai/gemini-3.8-flash": {"litellm_provider": "vertex_ai", "input_cost_per_token": 1.5e-6, "output_cost_per_token": 7.5e-6, "cache_read_input_token_cost": 0.15e-6},
+                "openrouter/google/gemini-3.8-flash": {"litellm_provider": "openrouter", "input_cost_per_token": 1.5e-6, "output_cost_per_token": 7.5e-6, "cache_read_input_token_cost": 0.15e-6}
+            }"#
+        ),
+        3
+    );
+    let usage = TokenUsageRaw {
+        input_tokens: 1_000_000,
+        output_tokens: 1_000_000,
+        cache_read_input_tokens: 1_000_000,
+        ..TokenUsageRaw::default()
+    };
+    for provider in [API_PROVIDER_GOOGLE_GEMINI, API_PROVIDER_GOOGLE_EVERGREEN] {
+        for (timestamp, expected) in [
+            ("2026-12-20T00:00:00Z", 4.575),
+            ("2027-01-01T00:00:00Z", 9.15),
+        ] {
+            let cost = price_antigravity(
+                "gemini-3.8-flash-high",
+                None,
+                Some(provider),
+                usage,
+                parse_ts_timestamp(timestamp).unwrap(),
+                ccusage_core::cost::PriceTable::Calculate(&pricing),
+            )
+            .0;
+            assert!(
+                (cost - expected).abs() < 1e-9,
+                "{provider} {timestamp}: {cost}"
+            );
+        }
+    }
 }
 
 #[test]

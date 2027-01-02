@@ -11,10 +11,10 @@ use crate::{TimestampMs, TokenUsageRaw};
 
 use super::DEFAULT_MODEL;
 
-const PROVIDER_PREFIXES: [&str; 4] = ["google", "gemini", "vertex_ai", "openrouter/google"];
+const PROVIDER_PREFIXES: [&str; 2] = ["google", "gemini"];
 pub(super) const API_PROVIDER_GOOGLE_VERTEX: u64 = 3;
 pub(super) const API_PROVIDER_GOOGLE_GEMINI: u64 = 24;
-const API_PROVIDER_GOOGLE_EVERGREEN: u64 = 30;
+pub(super) const API_PROVIDER_GOOGLE_EVERGREEN: u64 = 30;
 
 fn model_name_from_id(model_id: u64) -> String {
     match model_id {
