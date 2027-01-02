@@ -5,6 +5,9 @@ use ccusage_core::cli::environment::Environment;
 // NOTE(2026-12-09): A reader on a WSL2 Windows drive waits on a host round trip per file operation, so a core-count pool leaves the link idle. Native disks keep the core count because more readers there contended in the kernel (#2355). CCUSAGE_IO_THREADS overrides the count.
 const WINDOWS_DRIVE_READERS: usize = 64;
 
+// NOTE(2027-01-02): Up to this many files the extra readers save nothing on WSL2 and cost memory. From 512 files they cut report time.
+pub(crate) const FILES_BEFORE_DRIVE_READERS: usize = 256;
+
 pub(crate) fn windows_drive_readers(native: usize) -> usize {
     Environment::current()
         .var("CCUSAGE_IO_THREADS")

@@ -28,7 +28,10 @@ fn concurrent_readers(
         DriveProbe::with_detector(detect),
         super::ReadWorkload::PlainPaths(usize::MAX),
         None,
-        &mut |emit| (0..128).for_each(|_| emit(0, PathBuf::from("dir/file"))),
+        &mut |emit| {
+            let files = super::FILES_BEFORE_DRIVE_READERS + 128;
+            (0..files).for_each(|_| emit(0, PathBuf::from("dir/file")));
+        },
         &|files| {
             if files.next().is_some() {
                 let mut count = held.lock().unwrap();
@@ -58,6 +61,36 @@ fn only_a_windows_drive_changes_the_reader_count() {
         windows_drive: 3,
     };
     assert_eq!(concurrent_readers(lowered, Some(|_| true), 3), 3);
+}
+
+#[test]
+fn a_few_files_on_a_windows_drive_keep_the_native_readers() {
+    use std::{collections::HashSet, sync::Mutex, thread};
+
+    let pool = super::ReaderPool {
+        native: 2,
+        windows_drive: 64,
+    };
+    let readers = Mutex::new(HashSet::new());
+
+    super::read_discovered_in_parallel(
+        super::plan_reads(false, 64, None).unwrap(),
+        pool,
+        DriveProbe::with_detector(Some(|_| true)),
+        super::ReadWorkload::PlainPaths(usize::MAX),
+        None,
+        &mut |emit| {
+            let files = super::FILES_BEFORE_DRIVE_READERS;
+            (0..files).for_each(|_| emit(0, PathBuf::from("dir/file")));
+        },
+        &|files| {
+            for _file in files {
+                readers.lock().unwrap().insert(thread::current().id());
+            }
+        },
+    );
+
+    assert!(readers.into_inner().unwrap().len() <= 2);
 }
 
 #[test]

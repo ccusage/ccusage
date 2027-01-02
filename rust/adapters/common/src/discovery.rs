@@ -10,7 +10,7 @@ use std::{
 
 use crate::{
     ReadWorkers,
-    latency::{DriveProbe, windows_drive_readers},
+    latency::{DriveProbe, FILES_BEFORE_DRIVE_READERS, windows_drive_readers},
     parallel::{grouped_workers, wake_path_reader},
     plan_reads,
 };
@@ -225,6 +225,7 @@ fn read_discovered_in_parallel(
     let planned = readers.count();
     let workers = pool.native;
     let mut allowed = pool.native;
+    let mut on_drive = false;
     let queue = &WorkQueue::new(workload, workers);
     let mut compressed = 0;
     thread::scope(|scope| {
@@ -234,8 +235,14 @@ fn read_discovered_in_parallel(
         };
         index_discovered(discover, &mut |file| {
             if drive.first_on_windows_drive(&file.path) {
+                on_drive = true;
+                if pool.windows_drive < allowed {
+                    allowed = pool.windows_drive;
+                    queue.retire((planned - readers.count()).saturating_sub(allowed));
+                }
+            }
+            if on_drive && file.index >= FILES_BEFORE_DRIVE_READERS {
                 allowed = pool.windows_drive;
-                queue.retire((planned - readers.count()).saturating_sub(allowed));
             }
             let hold = overlap.is_some_and(|overlap| match workload {
                 ReadWorkload::PlainPaths(_) => {
