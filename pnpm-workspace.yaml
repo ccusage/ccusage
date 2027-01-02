@@ -17,14 +17,14 @@ catalogs:
   telemetry:
     '@ark/aot': 3.0.11
     '@cloudflare/workers-types': ^5.20261227.1
-    '@tanstack/charts': ^1.6.1
-    '@void/svelte': 1.21.1
+    '@tanstack/charts': ^1.7.0
+    '@void/svelte': 1.22.0
     arktype: 3.0.11
     hono: ^5.0.6
     svelte: ^5.63.1
     vite: ^8.4.6
     vitest: ^5.1.2
-    void: 1.21.1
+    void: 1.22.0
   types:
     '@types/node': ^26.6.12
     '@types/react': ^19.3.4
