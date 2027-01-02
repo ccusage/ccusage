@@ -848,6 +848,41 @@ fn a_reader_probe_drops_buffers_grown_by_a_large_undated_file() {
 }
 
 #[test]
+fn readers_read_live_session_ids_only_once_a_stale_file_is_found() {
+    let fixture = fs_fixture!({
+        "projects/p/live.jsonl": r#"{"sessionId":"s","timestamp":"2026-09-21T12:00:00Z"}"#,
+        "projects/p/old.jsonl": record_at("2026-09-01T12:00:00Z"),
+    });
+    let live = fixture.path("projects/p/live.jsonl");
+    let old = fixture.path("projects/p/old.jsonl");
+    set_modified(&live, instant("2026-09-21T12:00:00Z"));
+    set_modified(&old, instant("2026-09-01T12:00:00Z"));
+    let threshold = super::prune_threshold(
+        &shared_since(Some("20260920")),
+        TimestampMs::from_millis(instant("2026-09-24T00:00:00Z").millis()),
+    )
+    .unwrap();
+    let live_session = |files: &[&PathBuf]| {
+        let (_, discovered) = super::probe_in_readers(
+            true,
+            usize::MAX,
+            true,
+            threshold,
+            &[fixture.path("projects")],
+            |visit| files.iter().for_each(|file| visit((*file).clone())),
+            &|_| (),
+        );
+        discovered
+            .into_iter()
+            .find(|(file, _, _)| *file == live)
+            .and_then(|(_, _, session)| session)
+    };
+
+    assert_eq!(live_session(&[&live, &old]), None);
+    assert_eq!(live_session(&[&old, &live]), Some(Some("s".to_string())));
+}
+
+#[test]
 fn reused_reader_probe_picks_up_a_later_threshold() {
     let fixture = fs_fixture!({
         "projects/p/restored.jsonl": record_at("2026-09-10T12:00:00Z"),

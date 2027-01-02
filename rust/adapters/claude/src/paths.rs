@@ -2,7 +2,10 @@ use std::{
     fs::{self, File},
     io::{self, BufRead, BufReader},
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::UNIX_EPOCH,
 };
@@ -294,6 +297,7 @@ fn read_files_since_at<T: Send>(
         ProbeSite::Readers => probe_in_readers(
             single_thread,
             usize::MAX,
+            true,
             threshold,
             projects_roots,
             discover,
@@ -304,6 +308,7 @@ fn read_files_since_at<T: Send>(
             let (files, discovered) = probe_in_readers(
                 single_thread,
                 4,
+                false,
                 threshold,
                 projects_roots,
                 discover,
@@ -379,6 +384,7 @@ type Discovered = (PathBuf, Option<i64>, Option<Option<String>>);
 fn probe_in_readers<T: Send>(
     single_thread: bool,
     limit: usize,
+    live_sessions: bool,
     threshold: PruneBefore,
     projects_roots: &[PathBuf],
     discover: impl FnMut(&mut dyn FnMut(PathBuf)) + Send,
@@ -390,13 +396,19 @@ fn probe_in_readers<T: Send>(
     thread_local! {
         static PROBE: ProbeSlot = const { ProbeSlot::new(None) };
     }
+    let found_stale = AtomicBool::new(false);
     let probed = read_discovered_paths_with_limit(single_thread, limit, discover, |file| {
         let (bound, recorded_session) = PROBE.with_borrow_mut(|probe| {
             let probe = probe.get_or_insert_with(|| Box::new(StaleProbe::new(threshold)));
             probe.threshold = threshold;
+            // NOTE(2027-01-02): Sessions are grouped only when some file is stale. Until one is found, reading live heads can be wasted: on WSL2 it slowed all-live scans by 6%.
+            probe.live_sessions = live_sessions && found_stale.load(Ordering::Relaxed);
             let (live, session) =
                 ccusage_core::profile!("claude.stale_probe", probe.file(file, projects_roots));
             probe.release_grown_buffers();
+            if !live {
+                found_stale.store(true, Ordering::Relaxed);
+            }
             ((!live).then_some(probe.upper_bound), session)
         });
         (bound, recorded_session, bound.is_none().then(|| read(file)))
@@ -520,6 +532,7 @@ impl SessionGroups {
 struct StaleProbe {
     upper_bound: i64,
     threshold: PruneBefore,
+    live_sessions: bool,
     session_marker: LinePrefilter,
     timestamp_key: Finder<'static>,
     escape: Finder<'static>,
@@ -533,6 +546,7 @@ impl StaleProbe {
         Self {
             threshold,
             upper_bound: i64::MIN,
+            live_sessions: false,
             session_marker: session_marker(),
             timestamp_key: Finder::new(br#""timestamp""#),
             escape: Finder::new(br"\u00"),
@@ -569,7 +583,12 @@ impl StaleProbe {
         };
         let len = metadata.len();
         if !self.threshold.is_stale(modified) {
-            return (true, None);
+            // NOTE(2027-01-02): Session grouping opens each live file again, one at a time. On a Windows drive those round trips cost more than reading the head on a reader.
+            let session = self
+                .live_sessions
+                .then(|| head_recorded_session_id(&self.session_marker, &file, len))
+                .flatten();
+            return (true, session);
         }
         self.upper_bound = modified;
         let in_one_window = len <= TAIL_PROBE_BYTES + 1;
