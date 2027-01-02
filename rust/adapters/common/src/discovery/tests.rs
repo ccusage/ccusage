@@ -38,7 +38,10 @@ fn concurrent_readers(
                 *count += 1;
                 all_held.notify_all();
                 let timeout = std::time::Duration::from_secs(5);
-                drop(all_held.wait_timeout_while(count, timeout, |count| *count < expected));
+                let (_guard, wait) = all_held
+                    .wait_timeout_while(count, timeout, |count| *count < expected)
+                    .unwrap();
+                assert!(!wait.timed_out(), "fewer than {expected} readers started");
             }
             files.for_each(drop);
         },
@@ -117,13 +120,18 @@ fn a_grouped_pool_on_a_windows_drive_uses_every_core() {
 
 #[test]
 fn a_lower_windows_drive_count_retires_native_readers() {
-    use std::{collections::HashSet, sync::Mutex, thread};
+    use std::{
+        collections::HashSet,
+        sync::{Condvar, Mutex},
+        thread,
+    };
 
     let pool = super::ReaderPool {
         native: 8,
         windows_drive: 3,
     };
     let drive_readers = Mutex::new(HashSet::new());
+    let joined = Condvar::new();
     let read = Mutex::new(0);
 
     super::read_discovered_in_parallel(
@@ -139,14 +147,19 @@ fn a_lower_windows_drive_count_retires_native_readers() {
         &|files| {
             for file in files {
                 if file.path.starts_with("drive") {
-                    drive_readers.lock().unwrap().insert(thread::current().id());
+                    let mut readers = drive_readers.lock().unwrap();
+                    readers.insert(thread::current().id());
+                    joined.notify_all();
+                    // NOTE(2027-01-02): Readers hold their first drive file. A reader left running past the limit then takes one and shows up.
+                    let timeout = std::time::Duration::from_secs(1);
+                    drop(joined.wait_timeout_while(readers, timeout, |readers| readers.len() <= 3));
                 }
                 *read.lock().unwrap() += 1;
             }
         },
     );
 
-    assert!(drive_readers.into_inner().unwrap().len() <= 3);
+    assert_eq!(drive_readers.into_inner().unwrap().len(), 3);
     assert_eq!(read.into_inner().unwrap(), 128);
 }
 

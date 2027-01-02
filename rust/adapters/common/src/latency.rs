@@ -42,15 +42,19 @@ impl DriveProbe {
         let (Some(detect), Some(dir)) = (self.detect, file.parent()) else {
             return false;
         };
-        if self.checked.as_deref() == Some(dir) {
+        // NOTE(2027-01-02): A directory's verdict covers its regular files only. A file symlink can point onto a Windows drive.
+        ccusage_core::profiler::count("io.metadata.path", 1);
+        let is_symlink = file.is_symlink();
+        if !is_symlink && self.checked.as_deref() == Some(dir) {
             return false;
         }
-        // NOTE(2027-01-02): Ask about the file, not its directory. A file symlink can point onto a Windows drive.
         if detect(file) {
             self.detect = None;
             return true;
         }
-        self.checked = Some(dir.to_path_buf());
+        if !is_symlink {
+            self.checked = Some(dir.to_path_buf());
+        }
         false
     }
 }
@@ -83,7 +87,7 @@ mod platform {
     }
 
     pub(super) fn is_on_windows_drive(path: &Path) -> bool {
-        std::fs::metadata(path).is_ok_and(|metadata| {
+        ccusage_core::profiler::metadata(path).is_ok_and(|metadata| {
             let dev = metadata.dev();
             drives().contains(&(rustix::fs::major(dev), rustix::fs::minor(dev)))
         })
@@ -132,6 +136,32 @@ mod tests {
         let mut probe = DriveProbe::with_detector(Some(|path| path.ends_with("linked.jsonl")));
 
         assert!(probe.first_on_windows_drive(Path::new("disk/linked.jsonl")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_checked_directory_says_nothing_about_its_file_symlinks() {
+        let fixture = ccusage_test_support::Fixture::new();
+        let native = fixture.write_file("logs/native.jsonl", "");
+        let linked = native.with_file_name("linked.jsonl");
+        std::os::unix::fs::symlink(&native, &linked).unwrap();
+        let mut probe = DriveProbe::with_detector(Some(|path| path.ends_with("linked.jsonl")));
+
+        assert!(!probe.first_on_windows_drive(&native));
+        assert!(probe.first_on_windows_drive(&linked));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_symlink_does_not_answer_for_its_directory() {
+        let fixture = ccusage_test_support::Fixture::new();
+        let native = fixture.write_file("logs/native.jsonl", "");
+        let linked = native.with_file_name("linked.jsonl");
+        std::os::unix::fs::symlink(&native, &linked).unwrap();
+        let mut probe = DriveProbe::with_detector(Some(|path| path.ends_with("native.jsonl")));
+
+        assert!(!probe.first_on_windows_drive(&linked));
+        assert!(probe.first_on_windows_drive(&native));
     }
 
     #[test]

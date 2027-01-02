@@ -77,13 +77,13 @@ Specifies where ccusage should look for Claude Code data. See [Claude Code](/gui
 
 ## CCUSAGE_IO_THREADS
 
-Sets how many files ccusage reads at once from a Windows drive under WSL2, such as `/mnt/c`. The default is 64, or the CPU core count if that is higher. Up to the first 256 files found are read with one reader per core, so the higher count only applies to larger log directories. Each source being read has its own count, so a report over several sources can use that many readers per source. Lower it if a report uses too much memory:
+Sets how many files ccusage reads at once from a Windows drive under WSL2, such as `/mnt/c`. The default is 64, or the CPU core count if that is higher. A count higher than the usual one only applies after the first 256 files found, so small log directories are read as on any other disk. A lower one applies as soon as a file on a Windows drive is found. Each source being read has its own count, so a report over several sources can use that many readers per source. Lower it if a report uses too much memory:
 
 ```sh
 CCUSAGE_IO_THREADS=16 ccusage daily
 ```
 
-The value must be a positive whole number; anything else is ignored. It has no effect on other file systems, and `--single-thread` reads one file at a time regardless.
+The value must be a positive whole number; anything else is ignored. Once a source has a file on a Windows drive, the count also applies to that source's files on other disks. Sources with no such file ignore it, and `--single-thread` reads one file at a time regardless.
 
 ## CCUSAGE_INDEX_DIR
 
