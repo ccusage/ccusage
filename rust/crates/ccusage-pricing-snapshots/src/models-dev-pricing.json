@@ -2044,9 +2044,9 @@
 	},
 	"TEE/hy4.1-flash": {
 		"cost": {
-			"cache_read": 0.015,
-			"input": 0.15,
-			"output": 0.6
+			"cache_read": 0.06,
+			"input": 0.6,
+			"output": 2.4
 		},
 		"limit": {
 			"context": 1048576
@@ -6239,9 +6239,9 @@
 	},
 	"auto/google/gemini-3.6-flash": {
 		"cost": {
-			"cache_read": 0.075,
-			"input": 0.75,
-			"output": 3.75
+			"cache_read": 0.15,
+			"input": 1.5,
+			"output": 7.5
 		},
 		"limit": {
 			"context": 1048576
@@ -6250,9 +6250,9 @@
 	},
 	"auto/google/gemini-3.8-flash": {
 		"cost": {
-			"cache_read": 0.075,
-			"input": 0.75,
-			"output": 3.75
+			"cache_read": 0.15,
+			"input": 1.5,
+			"output": 7.5
 		},
 		"limit": {
 			"context": 1048576
@@ -34222,26 +34222,6 @@
 		},
 		"provider": "nano-gpt"
 	},
-	"openuncensored/inkling-2-mini-uncensored": {
-		"cost": {
-			"input": 0.225,
-			"output": 0.9
-		},
-		"limit": {
-			"context": 262144
-		},
-		"provider": "nano-gpt"
-	},
-	"openuncensored/inkling-2-small-uncensored": {
-		"cost": {
-			"input": 0.9,
-			"output": 3.6
-		},
-		"limit": {
-			"context": 262144
-		},
-		"provider": "nano-gpt"
-	},
 	"openuncensored/muse-glimmer-1.5-30b-uncensored": {
 		"cost": {
 			"cache_read": 0.045,
@@ -36975,7 +36955,7 @@
 			"output": 0.175
 		},
 		"limit": {
-			"context": 1048576
+			"context": 262144
 		},
 		"provider": "kilo"
 	},
