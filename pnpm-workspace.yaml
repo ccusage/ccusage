@@ -24,7 +24,7 @@ catalogs:
     svelte: ^5.63.1
     vite: ^8.4.6
     vitest: ^5.1.2
-    void: 1.21.1
+    void: 1.22.0
   types:
     '@types/node': ^26.6.12
     '@types/react': ^19.3.4
