@@ -190,7 +190,7 @@ catalogs:
       specifier: ^5.20261227.1
       version: 5.20261227.1
     '@tanstack/charts':
-      specifier: ^1.7.0
+      specifier: ^1.7.2
       version: 1.7.2
     '@void/svelte':
       specifier: 1.22.0
